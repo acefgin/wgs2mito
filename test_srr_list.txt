@@ -1,0 +1,5 @@
+# Test SRR list for error handling
+# This includes one invalid SRR to test error handling
+SRR13735263
+INVALID_SRR123
+SRR13735264
