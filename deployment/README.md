@@ -1,0 +1,103 @@
+# Deployment Directory
+
+This directory contains all deployment-related files for the AWS-optimized mitochondrial pipeline, organized into logical subdirectories for easy navigation and management.
+
+## 📁 Directory Structure
+
+```
+deployment/
+├── docker/                     # Docker containerization files
+│   ├── Dockerfile             # Multi-stage container definition
+│   ├── environment.yml        # Conda environment specification
+│   ├── docker-compose.yml     # Local/development deployment
+│   └── docker-compose.aws.yml # AWS ECS/Fargate deployment
+│
+├── aws/                        # AWS service configurations
+│   ├── aws-ecs-task-definition.json    # ECS Fargate task definition
+│   └── aws-batch-job-definition.json   # AWS Batch job definition
+│
+├── scripts/                    # Deployment and container scripts
+│   ├── seqGet_aws.sh          # AWS-optimized pipeline script
+│   ├── setup_aws_environment.sh # EC2 environment setup
+│   ├── container_entrypoint.sh # Docker container entrypoint
+│   ├── monitor_container.sh    # Container monitoring
+│   ├── benchmark_container.sh  # Container performance testing
+│   └── deploy-scripts/         # Build and deployment utilities
+│       └── build-and-push.sh  # ECR build and push automation
+│
+└── docs/                       # Deployment documentation
+    ├── AWS_DEPLOYMENT_GUIDE.md        # AWS deployment guide
+    ├── AWS_PERFORMANCE_MONITORING.md  # Performance monitoring
+    ├── AWS_COST_OPTIMIZATION.md       # Cost optimization strategies
+    └── DOCKER_DEPLOYMENT_GUIDE.md     # Docker containerization guide
+```
+
+## 🚀 Quick Start
+
+### Docker Development
+```bash
+cd deployment/docker
+docker build -t mito-pipeline-aws .
+docker-compose up
+```
+
+### AWS Deployment
+```bash
+cd deployment
+./scripts/deploy-scripts/build-and-push.sh
+aws ecs register-task-definition --cli-input-json file://aws/aws-ecs-task-definition.json
+```
+
+### EC2 Setup
+```bash
+cd deployment/scripts
+./setup_aws_environment.sh
+```
+
+## 📚 Documentation
+
+- **[AWS Deployment Guide](docs/AWS_DEPLOYMENT_GUIDE.md)** - Complete AWS deployment instructions
+- **[Docker Deployment Guide](docs/DOCKER_DEPLOYMENT_GUIDE.md)** - Container deployment and management
+- **[Performance Monitoring](docs/AWS_PERFORMANCE_MONITORING.md)** - Monitoring and optimization
+- **[Cost Optimization](docs/AWS_COST_OPTIMIZATION.md)** - Cost reduction strategies
+
+## 🔧 Key Components
+
+### Container Images
+- **Base**: Micromamba with bioinformatics tools
+- **Size**: ~2GB optimized multi-stage build
+- **Registry**: AWS ECR compatible
+
+### AWS Services
+- **ECS Fargate**: Managed container orchestration
+- **AWS Batch**: Large-scale parallel processing
+- **CloudWatch**: Monitoring and logging
+- **EFS**: Shared storage for data and results
+
+### Deployment Options
+- **Local Development**: Docker Compose
+- **Production**: AWS ECS with auto-scaling
+- **Batch Processing**: AWS Batch with Spot instances
+- **Distributed**: Multi-container worker setup
+
+## 🎯 Usage Examples
+
+### Build and Test Container
+```bash
+cd deployment/docker
+docker build -t mito-pipeline-aws .
+docker run --rm mito-pipeline-aws benchmark
+```
+
+### Deploy to AWS
+```bash
+cd deployment
+./scripts/deploy-scripts/build-and-push.sh --tag v1.0.0
+```
+
+### Monitor Performance
+```bash
+docker exec -it container_name /pipeline/scripts/monitor_container.sh
+```
+
+For detailed instructions, see the documentation in the `docs/` directory.

@@ -1,0 +1,169 @@
+# Docker Compose Configuration for Mitochondrial Pipeline
+# 
+# Provides multiple deployment scenarios:
+# 1. Local development and testing
+# 2. Production deployment with monitoring
+# 3. Distributed processing across multiple containers
+
+version: '3.8'
+
+services:
+  # Main pipeline service
+  mito-pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - BUILD_DATE=${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
+    image: mito-pipeline-aws:latest
+    container_name: mito-pipeline-main
+    
+    # Resource limits (adjust based on your needs)
+    deploy:
+      resources:
+        limits:
+          cpus: '8.0'
+          memory: 16G
+        reservations:
+          cpus: '4.0'
+          memory: 8G
+    
+    # Environment variables
+    environment:
+      - PARALLEL_JOBS=${PARALLEL_JOBS:-4}
+      - THREADS_PER_JOB=${THREADS_PER_JOB:-2}
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN}
+      - S3_BACKUP_BUCKET=${S3_BACKUP_BUCKET}
+      - ENABLE_MONITORING=true
+    
+    # Volume mounts
+    volumes:
+      - ./data:/data:ro                    # Input data (read-only)
+      - ./results:/pipeline/results:rw     # Output results
+      - ./reference:/pipeline/reference:ro # Reference genomes
+      - /tmp:/tmp:rw                       # Temporary files
+      - pipeline-logs:/pipeline/logs:rw    # Persistent logs
+    
+    # Network configuration
+    networks:
+      - pipeline-network
+    
+    # Port exposure for monitoring
+    ports:
+      - "8080:8080"  # Monitoring dashboard
+    
+    # Health check
+    healthcheck:
+      test: ["/pipeline/scripts/container_healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    
+    # Restart policy
+    restart: unless-stopped
+    
+    # Command (override for different modes)
+    command: ["interactive"]
+
+  # Monitoring service
+  monitor:
+    image: mito-pipeline-aws:latest
+    container_name: mito-pipeline-monitor
+    depends_on:
+      - mito-pipeline
+    
+    environment:
+      - MONITOR_TARGET=mito-pipeline
+    
+    volumes:
+      - pipeline-logs:/pipeline/logs:ro
+      - ./monitoring:/monitoring:rw
+    
+    networks:
+      - pipeline-network
+    
+    ports:
+      - "3000:3000"  # Grafana-style dashboard
+    
+    command: ["monitor"]
+    restart: unless-stopped
+
+  # Worker services for distributed processing
+  worker-1:
+    image: mito-pipeline-aws:latest
+    container_name: mito-pipeline-worker-1
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 8G
+    
+    environment:
+      - PARALLEL_JOBS=2
+      - THREADS_PER_JOB=2
+      - WORKER_ID=1
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+    
+    volumes:
+      - ./data:/data:ro
+      - ./results/worker-1:/pipeline/results:rw
+      - pipeline-logs:/pipeline/logs:rw
+    
+    networks:
+      - pipeline-network
+    
+    profiles:
+      - distributed
+    
+    command: ["process", "/data/worker-1-srr-list.txt"]
+
+  worker-2:
+    image: mito-pipeline-aws:latest
+    container_name: mito-pipeline-worker-2
+    
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 8G
+    
+    environment:
+      - PARALLEL_JOBS=2
+      - THREADS_PER_JOB=2
+      - WORKER_ID=2
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+    
+    volumes:
+      - ./data:/data:ro
+      - ./results/worker-2:/pipeline/results:rw
+      - pipeline-logs:/pipeline/logs:rw
+    
+    networks:
+      - pipeline-network
+    
+    profiles:
+      - distributed
+    
+    command: ["process", "/data/worker-2-srr-list.txt"]
+
+# Named volumes for persistent data
+volumes:
+  pipeline-logs:
+    driver: local
+
+# Network configuration
+networks:
+  pipeline-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16

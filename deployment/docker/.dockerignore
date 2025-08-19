@@ -1,0 +1,50 @@
+# Docker ignore file for mitochondrial pipeline
+
+# Git files
+.git/
+.gitignore
+
+# Documentation (not needed in container)
+*.md
+!README.md
+
+# Test files
+test_*
+*_test*
+
+# Results and cache directories
+mito_results/
+results/
+cache/
+*.log
+
+# Data files (should be mounted)
+*.csv
+*.fasta
+*.fa
+*.fastq
+*.fq
+*.bam
+*.sam
+*.vcf
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Temporary files
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db

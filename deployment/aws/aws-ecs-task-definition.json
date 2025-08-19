@@ -1,0 +1,140 @@
+{
+  "family": "mito-pipeline-task",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "2048",
+  "memory": "4096",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/MitoPipelineTaskRole",
+  "containerDefinitions": [
+    {
+      "name": "mito-pipeline",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/mito-pipeline-aws:latest",
+      "cpu": 1792,
+      "memory": 3584,
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "AWS_DEFAULT_REGION",
+          "value": "us-east-1"
+        },
+        {
+          "name": "PARALLEL_JOBS",
+          "value": "2"
+        },
+        {
+          "name": "THREADS_PER_JOB",
+          "value": "4"
+        },
+        {
+          "name": "ENABLE_CLOUDWATCH",
+          "value": "true"
+        },
+        {
+          "name": "ECS_TASK",
+          "value": "true"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "S3_BACKUP_BUCKET",
+          "valueFrom": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/mito-pipeline/s3-bucket"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/aws/ecs/mito-pipeline",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "pipeline"
+        }
+      },
+      "mountPoints": [
+        {
+          "sourceVolume": "efs-data",
+          "containerPath": "/data",
+          "readOnly": true
+        },
+        {
+          "sourceVolume": "efs-results",
+          "containerPath": "/pipeline/results",
+          "readOnly": false
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "/pipeline/scripts/container_healthcheck.sh"
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 60
+      }
+    },
+    {
+      "name": "cloudwatch-agent",
+      "image": "amazon/cloudwatch-agent:latest",
+      "cpu": 256,
+      "memory": 512,
+      "essential": false,
+      "environment": [
+        {
+          "name": "CW_CONFIG_CONTENT",
+          "value": "{\"metrics\":{\"namespace\":\"ECS/MitoPipeline\",\"metrics_collected\":{\"cpu\":{\"measurement\":[\"cpu_usage_idle\",\"cpu_usage_iowait\",\"cpu_usage_user\",\"cpu_usage_system\"],\"metrics_collection_interval\":60},\"disk\":{\"measurement\":[\"used_percent\"],\"metrics_collection_interval\":60,\"resources\":[\"*\"]},\"mem\":{\"measurement\":[\"mem_used_percent\"],\"metrics_collection_interval\":60}}}}"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/aws/ecs/cloudwatch-agent",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "agent"
+        }
+      }
+    }
+  ],
+  "volumes": [
+    {
+      "name": "efs-data",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "fs-12345678",
+        "rootDirectory": "/data",
+        "transitEncryption": "ENABLED",
+        "authorizationConfig": {
+          "accessPointId": "fsap-12345678",
+          "iam": "ENABLED"
+        }
+      }
+    },
+    {
+      "name": "efs-results",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "fs-12345678",
+        "rootDirectory": "/results",
+        "transitEncryption": "ENABLED",
+        "authorizationConfig": {
+          "accessPointId": "fsap-87654321",
+          "iam": "ENABLED"
+        }
+      }
+    }
+  ],
+  "placementConstraints": [],
+  "tags": [
+    {
+      "key": "Project",
+      "value": "MitochondrialPipeline"
+    },
+    {
+      "key": "Environment",
+      "value": "Production"
+    }
+  ]
+}

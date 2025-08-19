@@ -1,0 +1,64 @@
+# Docker Compose for AWS ECS Deployment
+# 
+# This configuration is optimized for AWS ECS/Fargate deployment
+# with proper AWS integrations and resource allocation.
+
+version: '3.8'
+
+services:
+  mito-pipeline-aws:
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG:-latest}
+    
+    # ECS task definition equivalent
+    cpu: 2048        # 2 vCPUs
+    memory: 4096     # 4GB RAM
+    
+    # Environment for AWS ECS
+    environment:
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_DEFAULT_REGION=${AWS_REGION:-us-east-1}
+      - PARALLEL_JOBS=${PARALLEL_JOBS:-2}
+      - THREADS_PER_JOB=${THREADS_PER_JOB:-4}
+      - ENABLE_CLOUDWATCH=true
+      - S3_BACKUP_BUCKET=${S3_BACKUP_BUCKET}
+      - ECS_TASK=true
+    
+    # Logging configuration for CloudWatch
+    logging:
+      driver: awslogs
+      options:
+        awslogs-group: /aws/ecs/mito-pipeline
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-stream-prefix: pipeline
+    
+    # Volume mounts for EFS (if using)
+    volumes:
+      - type: bind
+        source: ${EFS_DATA_PATH:-/mnt/efs/data}
+        target: /data
+        read_only: true
+      - type: bind
+        source: ${EFS_RESULTS_PATH:-/mnt/efs/results}
+        target: /pipeline/results
+    
+    # Command for processing
+    command: ["process", "/data/srr_list.txt"]
+
+  # Sidecar container for monitoring
+  cloudwatch-agent:
+    image: amazon/cloudwatch-agent:latest
+    
+    cpu: 128
+    memory: 256
+    
+    environment:
+      - CW_CONFIG_CONTENT=${CLOUDWATCH_CONFIG}
+    
+    logging:
+      driver: awslogs
+      options:
+        awslogs-group: /aws/ecs/cloudwatch-agent
+        awslogs-region: ${AWS_REGION:-us-east-1}
+        awslogs-stream-prefix: agent
+
+# Task role and execution role would be defined in ECS task definition
