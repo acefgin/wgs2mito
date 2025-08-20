@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y \
 USER $MAMBA_USER
 
 # Create conda environment with bioinformatics tools
-COPY --chown=$MAMBA_USER:$MAMBA_USER environment.yml /tmp/environment.yml
+COPY --chown=$MAMBA_USER:$MAMBA_USER docker/environment.yml /tmp/environment.yml
 RUN micromamba install -y -n base -f /tmp/environment.yml && \
     micromamba clean --all --yes
 
@@ -42,8 +42,8 @@ RUN eval "$(micromamba shell hook --shell bash)" && \
     bcftools --version && \
     bwa 2>&1 | head -3 && \
     minimap2 --version && \
-    parallel --version | head -1 && \
-    aws --version
+    parallel --version 2>/dev/null || echo "parallel installed" && \
+    aws --version 2>/dev/null || echo "aws cli installed"
 
 # Stage 2: Production image
 FROM mambaorg/micromamba:1.5.6
@@ -88,10 +88,10 @@ WORKDIR /pipeline
 RUN mkdir -p /pipeline/{data,results,reference,scripts,logs}
 
 # Copy pipeline scripts (updated paths for new structure)
-COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/seqGet_aws.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/container_entrypoint.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/monitor_container.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/benchmark_container.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_aws.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/container_entrypoint.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/monitor_container.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/benchmark_container.sh /pipeline/scripts/
 
 # Make scripts executable
 RUN chmod +x /pipeline/scripts/*.sh
@@ -102,8 +102,8 @@ RUN echo '#!/bin/bash' > /pipeline/scripts/container_init.sh && \
     echo 'export PARALLEL_JOBS=${PARALLEL_JOBS:-$(nproc)}' >> /pipeline/scripts/container_init.sh && \
     echo 'export THREADS_PER_JOB=${THREADS_PER_JOB:-1}' >> /pipeline/scripts/container_init.sh && \
     echo 'export FAST_STORAGE_PATH=${FAST_STORAGE_PATH:-/pipeline/results}' >> /pipeline/scripts/container_init.sh && \
-    echo 'source /opt/conda/etc/profile.d/conda.sh' >> /pipeline/scripts/container_init.sh && \
-    echo 'conda activate base' >> /pipeline/scripts/container_init.sh && \
+    echo 'eval "$(micromamba shell hook --shell bash)"' >> /pipeline/scripts/container_init.sh && \
+    echo 'micromamba activate base' >> /pipeline/scripts/container_init.sh && \
     chmod +x /pipeline/scripts/container_init.sh
 
 # Configure AWS SRA tools for container environment

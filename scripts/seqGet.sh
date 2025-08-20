@@ -20,12 +20,12 @@ set -uo pipefail
 # ============================================================================
 # Main configuration - modify these variables as needed
 OUTDIR="mito_results"
-REF="reference_mt.fasta"
+REF="../reference/reference_mt.fasta"
 ERROR_LOG="$OUTDIR/processing_errors.log"
 SUCCESS_LOG="$OUTDIR/processing_success.log"
 
 # Pipeline configuration
-DEFAULT_SRR_LIST="srr_list.txt"
+DEFAULT_SRR_LIST="../data/srr_list.txt"
 THREADS=4  # Number of threads for alignment
 CONSENSUS_ORGANISM="Mus musculus"
 CONSENSUS_SEQUENCE_ID="NC_005089.1"

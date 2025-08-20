@@ -95,7 +95,7 @@ configure_resources
 
 # Main configuration
 OUTDIR="${FAST_STORAGE_PATH}/mito_results"
-REF="reference_mt.fasta"
+REF="/pipeline/reference/reference_mt.fasta"
 ERROR_LOG="$OUTDIR/aws_processing_errors.log"
 SUCCESS_LOG="$OUTDIR/aws_processing_success.log"
 PERFORMANCE_LOG="$OUTDIR/aws_performance.log"
@@ -387,16 +387,14 @@ check_tool_availability() {
 check_sra_alignments() {
     local srr="$1"
     
-    if [[ "${TOOLS_AVAILABLE[sam-dump]:-false}" != "true" ]]; then
+    # Check if sam-dump is available for alignment checking
+    if ! command -v sam-dump >/dev/null 2>&1; then
         return 1
     fi
     
-    # Quick header test with AWS optimization
-    if timeout 15 sam-dump --header "$srr" 2>/dev/null | head -5 | grep -q "@SQ\|@HD"; then
-        return 0
-    fi
-    
-    # Assume alignments available for better performance
+    # For local testing and Docker environments, simply assume alignments are available
+    # This avoids network timeout issues and allows the pipeline to proceed to actual processing
+    echo "  ${BLUE}ℹ${NC} Assuming alignments available (local testing mode)" >&2
     return 0
 }
 
@@ -409,7 +407,8 @@ extract_mito_with_sam_dump_aws() {
     
     local start_time=$(date +%s)
     
-    if [[ "${TOOLS_AVAILABLE[sam-dump]:-false}" != "true" ]]; then
+    # Check if sam-dump is available in this parallel job environment
+    if ! command -v sam-dump >/dev/null 2>&1; then
         log_error "$srr" "sam-dump missing" "sam-dump command not found" "$job_id"
         return 1
     fi
@@ -474,12 +473,14 @@ extract_mito_with_fastq_aws() {
     
     echo "  [Job-$job_id] Using AWS-optimized streaming fasterq-dump approach..."
     
-    if [[ "${TOOLS_AVAILABLE[fasterq-dump]:-false}" != "true" ]]; then
+    # Check if fasterq-dump is available in this parallel job environment
+    if ! command -v fasterq-dump >/dev/null 2>&1; then
         log_error "$srr" "fasterq-dump missing" "fasterq-dump command not found" "$job_id"
         return 1
     fi
     
-    if [[ "${TOOLS_AVAILABLE[bwa]:-false}" != "true" ]] && [[ "${TOOLS_AVAILABLE[minimap2]:-false}" != "true" ]]; then
+    # Check if alignment tools are available
+    if ! command -v bwa >/dev/null 2>&1 && ! command -v minimap2 >/dev/null 2>&1; then
         log_error "$srr" "aligner missing" "Neither BWA nor minimap2 found" "$job_id"
         return 1
     fi
@@ -558,12 +559,44 @@ process_srr_parallel() {
     local job_id="$2"
     local approach="$3"  # "aligned" or "nonaligned"
     
+    # Ensure conda/micromamba environment is activated in parallel job
+    if command -v micromamba >/dev/null 2>&1; then
+        eval "$(micromamba shell hook --shell bash)" 2>/dev/null || true
+        micromamba activate base 2>/dev/null || true
+    fi
+    
+    # Ensure PATH includes conda/micromamba binaries
+    export PATH="/opt/conda/bin:/opt/conda/condabin:$PATH"
+    
+    # Source environment variables if container_init.sh exists
+    if [[ -f /pipeline/scripts/container_init.sh ]]; then
+        source /pipeline/scripts/container_init.sh 2>/dev/null || true
+    fi
+    
+    # Verify SRA tools are available
+    if ! command -v sam-dump >/dev/null 2>&1; then
+        echo "  [Job-$job_id] ⚠ sam-dump not found in PATH: $PATH"
+        echo "  [Job-$job_id] Available tools: $(ls /opt/conda/bin/ 2>/dev/null | grep -E 'sam-dump|fasterq-dump' || echo 'none found')"
+        # Try to find tools in common locations
+        for tool_path in /opt/conda/envs/*/bin /opt/conda/bin /usr/local/bin; do
+            if [[ -x "$tool_path/sam-dump" ]]; then
+                echo "  [Job-$job_id] Found sam-dump in $tool_path"
+                export PATH="$tool_path:$PATH"
+                break
+            fi
+        done
+    fi
+    
     local job_start_time=$(date +%s)
     JOB_START_TIMES["$job_id"]=$job_start_time
     
     # Create job-specific temp directory
     local job_temp_dir="$OUTDIR/temp/job_$job_id"
-    mkdir -p "$job_temp_dir"
+    mkdir -p "$job_temp_dir" || {
+        echo "  [Job-$job_id] ⚠ Could not create temp dir $job_temp_dir, using /tmp/job_$job_id"
+        job_temp_dir="/tmp/job_$job_id"
+        mkdir -p "$job_temp_dir"
+    }
     
     echo -e "\n${BG_BLUE}${WHITE} JOB $job_id ${NC} ${BOLD}$srr${NC} ${GRAY}($approach approach)${NC}"
     echo "  [Job-$job_id] Started at $(date), temp dir: $job_temp_dir"
@@ -706,6 +739,12 @@ export -f extract_mito_with_sam_dump_aws
 export -f extract_mito_with_fastq_aws
 export -f log_error log_success log_performance
 
+# Export environment variables for parallel jobs  
+export PATH="/opt/conda/bin:/opt/conda/condabin:$PATH"
+export CONDA_DEFAULT_ENV=base
+export CONDA_PREFIX=/opt/conda
+export MAMBA_ROOT_PREFIX=/opt/conda
+
 # Progress monitoring for parallel jobs
 monitor_parallel_progress() {
     local total_jobs="$1"
@@ -836,6 +875,8 @@ fi
 # PHASE 1: Scan all SRRs for alignment data
 print_header "PHASE 1: PARALLEL SRR ALIGNMENT SCANNING"
 
+
+
 declare -i total_srrs=0
 
 # Read and classify SRRs
@@ -852,7 +893,10 @@ while read -r srr; do
         echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} No alignments ${ARROW_SYMBOL} fastq-dump approach"
         NONALIGNED_SRRS+=("$srr")
     fi
-done < "${1:-$DEFAULT_SRR_LIST}"
+done < "${1:-$DEFAULT_SRR_LIST}" || {
+    echo "ERROR: Failed to read from ${1:-$DEFAULT_SRR_LIST}" >&2
+    exit 1
+}
 
 print_section "SCAN RESULTS"
 echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Scan complete!"
@@ -874,7 +918,7 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
     print_header "PHASE 2: PARALLEL PROCESSING - ALIGNED SRRs"
     echo -e "${ROCKET_SYMBOL} Processing ${BRIGHT_BLUE}${#ALIGNED_SRRS[@]}${NC} SRRs with ${CYAN}$PARALLEL_JOBS${NC} parallel jobs"
     
-    local job_log="$OUTDIR/logs/aligned_jobs.log"
+    job_log="$OUTDIR/logs/aligned_jobs.log"
     
     # Process with GNU parallel
     printf "%s\n" "${ALIGNED_SRRS[@]}" | \
@@ -883,11 +927,15 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
              --keep-order \
              --line-buffer \
              --tagstring '[Job-{#}]' \
+             --env PATH \
+             --env CONDA_DEFAULT_ENV \
+             --env CONDA_PREFIX \
+             --env MAMBA_ROOT_PREFIX \
              process_srr_parallel {} {#} aligned
     
     # Count results
-    local aligned_success=$(grep -c "Exitval:0" "$job_log" 2>/dev/null || echo "0")
-    local aligned_failed=$(grep -c "Exitval:[1-9]" "$job_log" 2>/dev/null || echo "0")
+    aligned_success=$(grep -c "Exitval:0" "$job_log" 2>/dev/null || echo "0")
+    aligned_failed=$(grep -c "Exitval:[1-9]" "$job_log" 2>/dev/null || echo "0")
     
     echo -e "\n${GREEN}${SUCCESS_SYMBOL}${NC} Aligned SRRs completed: ${GREEN}$aligned_success successful${NC}, ${RED}$aligned_failed failed${NC}"
 fi
@@ -905,7 +953,7 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
         print_header "PHASE 3: PARALLEL PROCESSING - NON-ALIGNED SRRs"
         echo -e "${ROCKET_SYMBOL} Processing ${BRIGHT_BLUE}${#NONALIGNED_SRRS[@]}${NC} SRRs with ${CYAN}$PARALLEL_JOBS${NC} parallel jobs"
         
-        local job_log="$OUTDIR/logs/nonaligned_jobs.log"
+        job_log="$OUTDIR/logs/nonaligned_jobs.log"
         
         # Process with GNU parallel
         printf "%s\n" "${NONALIGNED_SRRS[@]}" | \
@@ -914,11 +962,15 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
                  --keep-order \
                  --line-buffer \
                  --tagstring '[Job-{#}]' \
+                 --env PATH \
+                 --env CONDA_DEFAULT_ENV \
+                 --env CONDA_PREFIX \
+                 --env MAMBA_ROOT_PREFIX \
                  process_srr_parallel {} {#} nonaligned
         
         # Count results
-        local nonaligned_success=$(grep -c "Exitval:0" "$job_log" 2>/dev/null || echo "0")
-        local nonaligned_failed=$(grep -c "Exitval:[1-9]" "$job_log" 2>/dev/null || echo "0")
+        nonaligned_success=$(grep -c "Exitval:0" "$job_log" 2>/dev/null || echo "0")
+        nonaligned_failed=$(grep -c "Exitval:[1-9]" "$job_log" 2>/dev/null || echo "0")
         
         echo -e "\n${GREEN}${SUCCESS_SYMBOL}${NC} Non-aligned SRRs completed: ${GREEN}$nonaligned_success successful${NC}, ${RED}$nonaligned_failed failed${NC}"
     else
@@ -929,10 +981,10 @@ fi
 # Final summary and performance report
 print_header "${ROCKET_SYMBOL} AWS PIPELINE COMPLETION SUMMARY ${ROCKET_SYMBOL}"
 
-local total_duration=$(($(date +%s) - START_TIME))
-local hours=$((total_duration / 3600))
-local minutes=$(((total_duration % 3600) / 60))
-local seconds=$((total_duration % 60))
+total_duration=$(($(date +%s) - START_TIME))
+hours=$((total_duration / 3600))
+minutes=$(((total_duration % 3600) / 60))
+seconds=$((total_duration % 60))
 
 echo -e "${BOLD}AWS Instance Performance:${NC}"
 echo -e "  Instance: ${CYAN}$AWS_INSTANCE_TYPE${NC} (${GRAY}$AWS_INSTANCE_ID${NC})"
@@ -945,23 +997,23 @@ echo -e "\n${BOLD}Processing Results:${NC}"
 echo -e "  Total SRRs: ${BRIGHT_BLUE}$total_srrs${NC}"
 
 # Count final results from job logs
-local total_success=0
-local total_failed=0
+total_success=0
+total_failed=0
 
 if [[ -f "$OUTDIR/logs/aligned_jobs.log" ]]; then
-    local aligned_success=$(grep -c "Exitval:0" "$OUTDIR/logs/aligned_jobs.log" 2>/dev/null || echo "0")
-    local aligned_failed=$(grep -c "Exitval:[1-9]" "$OUTDIR/logs/aligned_jobs.log" 2>/dev/null || echo "0")
-    total_success=$((total_success + aligned_success))
-    total_failed=$((total_failed + aligned_failed))
-    echo -e "  Aligned approach: ${GREEN}$aligned_success successful${NC}, ${RED}$aligned_failed failed${NC}"
+    local_aligned_success=$(grep -c "Exitval:0" "$OUTDIR/logs/aligned_jobs.log" 2>/dev/null || echo "0")
+    local_aligned_failed=$(grep -c "Exitval:[1-9]" "$OUTDIR/logs/aligned_jobs.log" 2>/dev/null || echo "0")
+    total_success=$((total_success + local_aligned_success))
+    total_failed=$((total_failed + local_aligned_failed))
+    echo -e "  Aligned approach: ${GREEN}$local_aligned_success successful${NC}, ${RED}$local_aligned_failed failed${NC}"
 fi
 
 if [[ -f "$OUTDIR/logs/nonaligned_jobs.log" ]]; then
-    local nonaligned_success=$(grep -c "Exitval:0" "$OUTDIR/logs/nonaligned_jobs.log" 2>/dev/null || echo "0")
-    local nonaligned_failed=$(grep -c "Exitval:[1-9]" "$OUTDIR/logs/nonaligned_jobs.log" 2>/dev/null || echo "0")
-    total_success=$((total_success + nonaligned_success))
-    total_failed=$((total_failed + nonaligned_failed))
-    echo -e "  Non-aligned approach: ${GREEN}$nonaligned_success successful${NC}, ${RED}$nonaligned_failed failed${NC}"
+    local_nonaligned_success=$(grep -c "Exitval:0" "$OUTDIR/logs/nonaligned_jobs.log" 2>/dev/null || echo "0")
+    local_nonaligned_failed=$(grep -c "Exitval:[1-9]" "$OUTDIR/logs/nonaligned_jobs.log" 2>/dev/null || echo "0")
+    total_success=$((total_success + local_nonaligned_success))
+    total_failed=$((total_failed + local_nonaligned_failed))
+    echo -e "  Non-aligned approach: ${GREEN}$local_nonaligned_success successful${NC}, ${RED}$local_nonaligned_failed failed${NC}"
 fi
 
 echo -e "  ${BOLD}Overall: ${BRIGHT_GREEN}$total_success successful${NC}, ${BRIGHT_RED}$total_failed failed${NC}"
@@ -981,6 +1033,13 @@ echo -e "  Performance log: ${UNDERLINE}$PERFORMANCE_LOG${NC}"
 # CloudWatch custom metrics (if AWS CLI is available)
 if command -v aws >/dev/null 2>&1; then
     echo -e "\n${BLUE}${INFO_SYMBOL}${NC} Sending metrics to CloudWatch..."
+    
+    # Calculate samples per hour
+    samples_per_hour=0
+    if [[ $total_duration -gt 0 ]]; then
+        samples_per_hour=$(( (total_success * 3600) / total_duration ))
+    fi
+    
     aws cloudwatch put-metric-data \
         --namespace "Bioinformatics/MitoPipeline" \
         --metric-data \
