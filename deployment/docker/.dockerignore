@@ -18,15 +18,18 @@ results/
 cache/
 *.log
 
-# Data files (should be mounted)
+# Data files (should be mounted, but exclude reference files needed in container)
 *.csv
-*.fasta
-*.fa
 *.fastq
 *.fq
 *.bam
 *.sam
 *.vcf
+# Exclude fasta files except reference
+*.fasta
+!reference/*.fasta
+*.fa
+!reference/*.fa
 
 # Python cache
 __pycache__/
