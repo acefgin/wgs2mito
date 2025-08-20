@@ -21,8 +21,8 @@ docker run --rm -v $(pwd)/data:/data mito-pipeline-aws process /data/srr_list.tx
 
 ```bash
 cd deployment/docker
-docker-compose up -d
-docker-compose --profile distributed up -d  # For worker scaling
+docker compose up -d
+docker compose --profile distributed up -d  # For worker scaling
 ```
 
 **Pros**: Multi-container orchestration, monitoring included

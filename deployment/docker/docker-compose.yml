@@ -4,8 +4,8 @@
 # 1. Local development and testing
 # 2. Production deployment with monitoring
 # 3. Distributed processing across multiple containers
-
-
+# 
+# Note: Using Docker Compose v2 format (version field not required)
 
 services:
   # Main pipeline service

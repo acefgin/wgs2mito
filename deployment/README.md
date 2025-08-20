@@ -38,7 +38,7 @@ deployment/
 ```bash
 cd deployment/docker
 docker build -t mito-pipeline-aws .
-docker-compose up
+docker compose up
 ```
 
 ### AWS Deployment
