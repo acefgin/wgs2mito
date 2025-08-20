@@ -50,8 +50,8 @@ FROM mambaorg/micromamba:1.5.6
 
 # Metadata
 LABEL maintainer="Bioinformatics Team"
-LABEL description="AWS-Optimized Mitochondrial Consensus Pipeline"
-LABEL version="2.0"
+LABEL description="AWS-Optimized Mitochondrial Sequence Extraction Pipeline (Alignment-Free)"
+LABEL version="2.1"
 
 USER root
 
@@ -83,15 +83,19 @@ USER $MAMBA_USER
 ENV PATH="/opt/conda/bin:$PATH"
 ENV CONDA_DEFAULT_ENV=base
 
-# Create working directories
+# Create working directories (updated for alignment-free mode)
 WORKDIR /pipeline
-RUN mkdir -p /pipeline/{data,results,reference,scripts,logs}
+RUN mkdir -p /pipeline/{data,results,reference,scripts,logs} && \
+    mkdir -p /pipeline/results/{bam,mito_fasta,logs,temp}
 
-# Copy pipeline scripts (updated paths for new structure)
+# Copy pipeline scripts (relative paths from deployment directory)
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_aws.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/container_entrypoint.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/monitor_container.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/benchmark_container.sh /pipeline/scripts/
+
+# Copy reference genome file
+COPY --chown=$MAMBA_USER:$MAMBA_USER reference/reference_mt.fasta /pipeline/reference/
 
 # Make scripts executable
 RUN chmod +x /pipeline/scripts/*.sh

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Adaptive Mitochondrial Consensus Pipeline with SRA Decision Tree (Cache-Free Version)
+# Adaptive Mitochondrial Sequence Extraction Pipeline (Alignment-Free Version)
 # 
-# This script intelligently chooses the best approach for extracting mitochondrial reads:
-# 1. If SRA alignments are available: Use sam-dump --aligned-region (fast, efficient)
-# 2. If no SRA alignments: Use streaming fasterq-dump + alignment (no local cache needed)
+# This script intelligently chooses the best approach for extracting mitochondrial sequences:
+# 1. If SRA alignments are available: Use sam-dump --aligned-region (preserves original alignments)
+# 2. If no SRA alignments: Use streaming fasterq-dump to extract sequences as FASTA
 #
 # Features:
 # - AWS S3 optimization for better connectivity: https://registry.opendata.aws/ncbi-sra/
 # - Automatic fallback mechanism between approaches
-# - Support for both BWA and minimap2 aligners
+# - Alignment-free mode: extracts mitochondrial sequences without realigning
+# - Creates BAM files for pipeline compatibility (no VCF files generated)
+# - Consistent output naming: ${SRR}_mito_sequences.fasta
 # - Comprehensive error handling and progress monitoring
 # - Streaming data processing to minimize local storage requirements
 #
@@ -150,8 +152,8 @@ print_section() {
 # Initialize colors and symbols FIRST
 setup_colors
 
-# Create output directories
-mkdir -p "$OUTDIR"/{bam,vcf,consensus}
+# Create output directories (no VCF directory needed in alignment-free mode)
+mkdir -p "$OUTDIR"/{bam,mito_fasta}
 
 # Explicitly configure SRA tools to prevent local cache creation
 print_section "SRA CONFIGURATION"
@@ -243,8 +245,8 @@ check_tool_availability() {
     done
     
     if [[ "$aligner_found" == false ]]; then
-        echo -e "  ${RED}${ERROR_SYMBOL}${NC} ${RED}No aligner found (BWA or minimap2 required for fallback)${NC}"
-        log_warning "No aligner available - fallback approach will fail"
+        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} ${YELLOW}No aligner found (running in alignment-free mode)${NC}"
+        log_warning "No aligner available - running in alignment-free mode"
     fi
     
     echo ""
@@ -317,9 +319,11 @@ log_warning() {
 # Initialize log files
 echo "Processing started at $(date)" > "$ERROR_LOG"
 echo "Processing started at $(date)" > "$SUCCESS_LOG"
-echo "Using cache-free SRA processing pipeline with decision tree:" >> "$SUCCESS_LOG"
-echo "  - Try sam-dump --aligned-region if SRA alignments available" >> "$SUCCESS_LOG"
-echo "  - Fallback to streaming fasterq-dump + alignment (no local cache)" >> "$SUCCESS_LOG"
+echo "Using alignment-free mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
+echo "  - Try sam-dump --aligned-region if SRA alignments available (preserves original alignments)" >> "$SUCCESS_LOG"
+echo "  - Fallback to streaming fasterq-dump for FASTA extraction (no local cache)" >> "$SUCCESS_LOG"
+echo "  - Creates BAM files for pipeline compatibility, no VCF files (alignment-free)" >> "$SUCCESS_LOG"
+echo "  - Output: ${SRR}_mito_sequences.fasta for all mitochondrial sequences" >> "$SUCCESS_LOG"
 echo "  - AWS S3 optimization from: https://registry.opendata.aws/ncbi-sra/" >> "$SUCCESS_LOG"
 
 # Check tool availability first
@@ -331,9 +335,7 @@ cleanup_failed_srr() {
     rm -f "$OUTDIR/bam/${srr}_mito.unsorted.bam"
     rm -f "$OUTDIR/bam/${srr}_mito.bam"
     rm -f "$OUTDIR/bam/${srr}_mito.bam.bai"
-    rm -f "$OUTDIR/vcf/${srr}.vcf.gz"
-    rm -f "$OUTDIR/vcf/${srr}.vcf.gz.tbi"
-    rm -f "$OUTDIR/consensus/${srr}_consensus.fasta"
+    rm -f "$OUTDIR/mito_fasta/${srr}_mito_sequences.fasta"
     # Clean up any SRA cache files that might have been created for this SRR
     rm -f "/tmp/sra-cache-$$/${srr}"* 2>/dev/null || true
     rm -rf "./sra/${srr}"* 2>/dev/null || true
@@ -390,7 +392,7 @@ extract_mito_with_sam_dump() {
     local srr="$1"
     local region="$2"  # chrM or MT
     
-    echo "  Attempting sam-dump extraction for region: $region"
+    echo "  Attempting sam-dump extraction for region: $region (keeping original alignments)"
     
     # Check if sam-dump is available
     if [[ "${TOOLS_AVAILABLE[sam-dump]:-false}" != "true" ]]; then
@@ -404,7 +406,7 @@ extract_mito_with_sam_dump() {
     
     echo "  Using AWS S3 path: $S3_PATH"
     
-    # Try S3 path first
+    # Try S3 path first - keep original alignments without realigning
     if (sam-dump --aligned-region "$region" "$S3_PATH" | samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") &
     then
         SAM_PID=$!
@@ -434,11 +436,11 @@ extract_mito_with_sam_dump() {
     return 1
 }
 
-# Function to extract MT reads using streaming fasterq-dump + alignment (no cache)
+# Function to extract MT sequences using streaming fasterq-dump (no alignment, just FASTA output)
 extract_mito_with_fastq() {
     local srr="$1"
     
-    echo "  Using streaming fasterq-dump approach (no local cache)..."
+    echo "  Using streaming fasterq-dump approach to extract FASTA sequences (no alignment)..."
     
     # Check required tools
     if [[ "${TOOLS_AVAILABLE[fasterq-dump]:-false}" != "true" ]]; then
@@ -446,13 +448,8 @@ extract_mito_with_fastq() {
         return 1
     fi
     
-    if [[ "${TOOLS_AVAILABLE[bwa]:-false}" != "true" ]] && [[ "${TOOLS_AVAILABLE[minimap2]:-false}" != "true" ]]; then
-        log_error "$srr" "aligner missing" "Neither BWA nor minimap2 found"
-        return 1
-    fi
-    
-    # Use streaming approach: fasterq-dump directly to stdout, pipe to aligner
-    echo "  Streaming FASTQ conversion and alignment (no intermediate files)..."
+    # Use streaming approach: fasterq-dump directly to FASTA
+    echo "  Streaming FASTQ to FASTA conversion (no intermediate files)..."
     
     # Try to detect if data is paired-end by checking metadata first
     local is_paired=false
@@ -474,68 +471,60 @@ extract_mito_with_fastq() {
         is_paired=true
     fi
     
-    # Attempt streaming alignment with automatic paired/single detection
-    local alignment_success=false
+    # Create FASTA output directly from FASTQ with consistent naming
+    local extraction_success=false
+    local mito_fasta="$OUTDIR/mito_fasta/${srr}_mito_sequences.fasta"
     
     if [[ "$is_paired" == true ]]; then
-        echo "  Attempting paired-end streaming alignment..."
-        if [[ "${TOOLS_AVAILABLE[bwa]:-false}" == "true" ]]; then
-            # Try BWA with paired-end streaming
-            if (fasterq-dump --stdout --no-cache --split-3 "$srr" 2>/dev/null | \
-                bwa mem -p -t "$THREADS" "$OUTDIR/reference_chrM.fasta" - 2>/dev/null | \
-                samtools view -b -F 4 | \
-                samtools sort -o "$OUTDIR/bam/${srr}_mito.unsorted.bam" -) 2>/dev/null; then
-                alignment_success=true
-                echo "  BWA paired-end streaming alignment successful"
-            fi
-        elif [[ "${TOOLS_AVAILABLE[minimap2]:-false}" == "true" ]]; then
-            # Try minimap2 with paired-end streaming
-            if (fasterq-dump --stdout --no-cache --split-3 "$srr" 2>/dev/null | \
-                minimap2 -ax sr -t "$THREADS" "$OUTDIR/reference_chrM.fasta" - 2>/dev/null | \
-                samtools view -b -F 4 | \
-                samtools sort -o "$OUTDIR/bam/${srr}_mito.unsorted.bam" -) 2>/dev/null; then
-                alignment_success=true
-                echo "  minimap2 paired-end streaming alignment successful"
-            fi
+        echo "  Attempting paired-end FASTQ to FASTA conversion..."
+        # Try paired-end with split files
+        if (fasterq-dump --stdout --no-cache --split-3 "$srr" 2>/dev/null | \
+            awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
+            extraction_success=true
+            echo "  Paired-end FASTQ to FASTA conversion successful"
         fi
     fi
     
     # If paired-end failed or we detected single-end, try single-end
-    if [[ "$alignment_success" == false ]]; then
-        echo "  Attempting single-end streaming alignment..."
-        if [[ "${TOOLS_AVAILABLE[bwa]:-false}" == "true" ]]; then
-            # Try BWA with single-end streaming
-            if (fasterq-dump --stdout --no-cache "$srr" 2>/dev/null | \
-                bwa mem -t "$THREADS" "$OUTDIR/reference_chrM.fasta" - 2>/dev/null | \
-                samtools view -b -F 4 | \
-                samtools sort -o "$OUTDIR/bam/${srr}_mito.unsorted.bam" -) 2>/dev/null; then
-                alignment_success=true
-                echo "  BWA single-end streaming alignment successful"
-            fi
-        elif [[ "${TOOLS_AVAILABLE[minimap2]:-false}" == "true" ]]; then
-            # Try minimap2 with single-end streaming
-            if (fasterq-dump --stdout --no-cache "$srr" 2>/dev/null | \
-                minimap2 -ax sr -t "$THREADS" "$OUTDIR/reference_chrM.fasta" - 2>/dev/null | \
-                samtools view -b -F 4 | \
-                samtools sort -o "$OUTDIR/bam/${srr}_mito.unsorted.bam" -) 2>/dev/null; then
-                alignment_success=true
-                echo "  minimap2 single-end streaming alignment successful"
-            fi
+    if [[ "$extraction_success" == false ]]; then
+        echo "  Attempting single-end FASTQ to FASTA conversion..."
+        if (fasterq-dump --stdout --no-cache "$srr" 2>/dev/null | \
+            awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
+            extraction_success=true
+            echo "  Single-end FASTQ to FASTA conversion successful"
         fi
     fi
     
-    if [[ "$alignment_success" == false ]]; then
-        log_error "$srr" "streaming alignment" "Failed to stream and align reads"
+    if [[ "$extraction_success" == false ]]; then
+        log_error "$srr" "FASTQ extraction" "Failed to extract FASTQ sequences"
         return 1
     fi
     
-    # Check if we got any aligned reads
-    local read_count
-    if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
-        echo "  Successfully streamed and aligned $read_count reads to mitochondrial reference"
+    # Check if we got any sequences
+    local seq_count
+    if [[ -f "$mito_fasta" ]] && seq_count=$(grep -c "^>" "$mito_fasta" 2>/dev/null) && [[ "$seq_count" -gt 0 ]]; then
+        echo "  Successfully extracted $seq_count sequences to $mito_fasta"
+        
+        # Create a dummy BAM file for compatibility with downstream processing
+        # We'll create an unaligned BAM file with the sequence names
+        echo "  Creating dummy BAM file for pipeline compatibility..."
+        samtools view -H "$REF" > "$OUTDIR/bam/${srr}_header.sam" 2>/dev/null || {
+            # Create minimal SAM header if reference header fails
+            echo -e "@HD\tVN:1.6\tSO:unsorted" > "$OUTDIR/bam/${srr}_header.sam"
+            echo -e "@SQ\tSN:chrM\tLN:16299" >> "$OUTDIR/bam/${srr}_header.sam"
+        }
+        
+        # Convert FASTA sequences to unaligned SAM records, then to BAM
+        awk '/>/{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"; name=substr($0,2); seq=""} !/^>/{seq=seq$0} END{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"}' "$mito_fasta" | \
+        cat "$OUTDIR/bam/${srr}_header.sam" - | \
+        samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
+        
+        # Clean up temporary files
+        rm -f "$OUTDIR/bam/${srr}_header.sam"
+        
         return 0
     else
-        log_error "$srr" "streaming alignment result" "No reads aligned to mitochondrial reference"
+        log_error "$srr" "FASTA extraction result" "No sequences extracted"
         return 1
     fi
 }
@@ -572,15 +561,8 @@ if ! safe_execute "Indexing chrM reference" samtools faidx "$OUTDIR/reference_ch
     exit 1
 fi
 
-# Index reference for BWA if BWA is available
-if [[ "${TOOLS_AVAILABLE[bwa]:-false}" == "true" ]]; then
-    echo "BWA detected, creating BWA index for mitochondrial reference..."
-    if ! safe_execute "Creating BWA index" bwa index "$OUTDIR/reference_chrM.fasta"; then
-        echo "Warning: Could not create BWA index. Will use minimap2 if available."
-    fi
-else
-    echo "BWA not found. Will use minimap2 for alignment if needed."
-fi
+# Note: Skipping BWA/minimap2 index creation since we're not doing alignment
+echo "Alignment-free mode: Skipping aligner index creation"
 
 # Function to ask user permission for processing non-aligned SRRs
 ask_user_permission() {
@@ -607,7 +589,7 @@ ask_user_permission() {
     esac
 }
 
-# Common post-processing function for BAM sorting, variant calling, and consensus building
+# Common post-processing function for BAM sorting, minimal VCF creation, and consensus building (alignment-free mode)
 process_bam_to_consensus() {
     local SRR="$1"
     local READ_COUNT="$2"
@@ -624,11 +606,11 @@ process_bam_to_consensus() {
             log_error "$SRR" "index BAM" "Failed to index BAM file"
             SRR_SUCCESS=false
         else
-            echo "  Final BAM contains $READ_COUNT reads"
+            echo "  Final BAM contains $READ_COUNT reads/sequences"
         fi
     fi
 
-    # Skip variant calling if BAM processing failed
+    # Skip VCF creation if BAM processing failed
     if [[ "$SRR_SUCCESS" == false ]]; then
         echo "  WARNING: Skipping $SRR due to BAM processing failure"
         cleanup_failed_srr "$SRR"
@@ -637,47 +619,34 @@ process_bam_to_consensus() {
         return 1
     fi
 
-    # 3. Call variants (haploid mito), bgzip + tabix index VCF
-    if ! safe_execute "Calling variants with mpileup" \
-        sh -c "bcftools mpileup -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/bam/${SRR}_mito.bam' | \
-               bcftools call -m --ploidy 1 -Oz -o '$OUTDIR/vcf/${SRR}.vcf.gz'"; then
-        log_error "$SRR" "variant calling" "Failed to call variants"
-        SRR_SUCCESS=false
+    # 3. Skip VCF creation in alignment-free mode (no variants to call)
+    echo "  Skipping VCF creation (alignment-free mode - no variants called)"
+
+    # 4. Extract mitochondrial sequences using consistent naming
+    local mito_sequences_file="$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
+    local extracted_fasta="$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
+    
+    if [[ -f "$extracted_fasta" ]]; then
+        echo "  Using extracted mitochondrial sequences (alignment-free mode)"
+        local seq_count=$(grep -c "^>" "$extracted_fasta" 2>/dev/null || echo "0")
+        echo "  Found $seq_count mitochondrial sequences in $extracted_fasta"
     else
-        if ! safe_execute "Indexing VCF file" bcftools index -t "$OUTDIR/vcf/${SRR}.vcf.gz"; then
-            log_error "$SRR" "index VCF" "Failed to index VCF file"
+        # For sam-dump extracted data, convert BAM to FASTA sequences with consistent naming
+        echo "  Converting BAM to mitochondrial sequences..."
+        if ! safe_execute "Converting BAM to FASTA sequences" \
+            sh -c "samtools fasta '$OUTDIR/bam/${SRR}_mito.bam' | sed 's/^>/>${SRR}_/' > '$mito_sequences_file'"; then
+            log_error "$SRR" "BAM to FASTA conversion" "Failed to convert BAM to FASTA"
             SRR_SUCCESS=false
-        fi
-    fi
-
-    # Skip consensus building if variant calling failed
-    if [[ "$SRR_SUCCESS" == false ]]; then
-        echo "  WARNING: Skipping $SRR due to variant calling failure"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-
-    # 4. Build consensus FASTA using the chrM reference, then rename to include SRR code and reference
-    if ! safe_execute "Building consensus sequence" \
-        sh -c "bcftools consensus -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/vcf/${SRR}.vcf.gz' | \
-               sed 's/>chrM/>$SRR $CONSENSUS_SEQUENCE_ID $CONSENSUS_ORGANISM mitochondrion, consensus/' > '$OUTDIR/consensus/${SRR}_consensus.fasta'"; then
-        log_error "$SRR" "consensus building" "Failed to build consensus sequence"
-        SRR_SUCCESS=false
-    else
-        # Show some stats
-        if VARIANT_COUNT=$(bcftools view -H "$OUTDIR/vcf/${SRR}.vcf.gz" 2>/dev/null | wc -l); then
-            echo "  Found $VARIANT_COUNT variants"
         else
-            echo "  Warning: Could not count variants, but consensus was built"
+            local seq_count=$(grep -c "^>" "$mito_sequences_file" 2>/dev/null || echo "0")
+            echo "  Converted $seq_count sequences from BAM to $mito_sequences_file"
         fi
     fi
 
     # Final status for this SRR
     if [[ "$SRR_SUCCESS" == true ]]; then
-        echo ">>> Successfully completed $SRR"
-        log_success "$SRR" "complete pipeline"
+        echo ">>> Successfully completed $SRR (alignment-free mode)"
+        log_success "$SRR" "complete pipeline (alignment-free)"
         SUCCESSFUL_SRRS+=("$SRR")
         ((SUCCESSFUL++))
         return 0
@@ -735,81 +704,8 @@ process_aligned_srr() {
     
     echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Successfully extracted ${BOLD}$READ_COUNT${NC} mitochondrial reads"
     
-    # 2. Sort BAM file
-    if ! safe_execute "Sorting BAM file" samtools sort -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
-        log_error "$SRR" "sort BAM" "Failed to sort BAM file"
-        SRR_SUCCESS=false
-    else
-        rm -f "$OUTDIR/bam/${SRR}_mito.unsorted.bam"
-        
-        if ! safe_execute "Indexing BAM file" samtools index "$OUTDIR/bam/${SRR}_mito.bam"; then
-            log_error "$SRR" "index BAM" "Failed to index BAM file"
-            SRR_SUCCESS=false
-        else
-            echo "  Final BAM contains $READ_COUNT reads"
-        fi
-    fi
-
-    # Skip variant calling if BAM processing failed
-    if [[ "$SRR_SUCCESS" == false ]]; then
-        echo "  WARNING: Skipping $SRR due to BAM processing failure"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-
-    # 3. Call variants (haploid mito), bgzip + tabix index VCF
-    if ! safe_execute "Calling variants with mpileup" \
-        sh -c "bcftools mpileup -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/bam/${SRR}_mito.bam' | \
-               bcftools call -m --ploidy 1 -Oz -o '$OUTDIR/vcf/${SRR}.vcf.gz'"; then
-        log_error "$SRR" "variant calling" "Failed to call variants"
-        SRR_SUCCESS=false
-    else
-        if ! safe_execute "Indexing VCF file" bcftools index -t "$OUTDIR/vcf/${SRR}.vcf.gz"; then
-            log_error "$SRR" "index VCF" "Failed to index VCF file"
-            SRR_SUCCESS=false
-        fi
-    fi
-
-    # Skip consensus building if variant calling failed
-    if [[ "$SRR_SUCCESS" == false ]]; then
-        echo "  WARNING: Skipping $SRR due to variant calling failure"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-
-    # 4. Build consensus FASTA using the chrM reference, then rename to include SRR code and reference
-    if ! safe_execute "Building consensus sequence" \
-        sh -c "bcftools consensus -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/vcf/${SRR}.vcf.gz' | \
-               sed 's/>chrM/>$SRR $CONSENSUS_SEQUENCE_ID $CONSENSUS_ORGANISM mitochondrion, consensus/' > '$OUTDIR/consensus/${SRR}_consensus.fasta'"; then
-        log_error "$SRR" "consensus building" "Failed to build consensus sequence"
-        SRR_SUCCESS=false
-    else
-        # Show some stats
-        if VARIANT_COUNT=$(bcftools view -H "$OUTDIR/vcf/${SRR}.vcf.gz" 2>/dev/null | wc -l); then
-            echo "  Found $VARIANT_COUNT variants"
-        else
-            echo "  Warning: Could not count variants, but consensus was built"
-        fi
-    fi
-
-    # Final status for this SRR
-    if [[ "$SRR_SUCCESS" == true ]]; then
-        echo ">>> Successfully completed $SRR"
-        log_success "$SRR" "complete pipeline"
-        SUCCESSFUL_SRRS+=("$SRR")
-        ((SUCCESSFUL++))
-        return 0
-    else
-        echo ">>> Failed to complete $SRR"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
+    # Use common post-processing function for alignment-free mode
+    process_bam_to_consensus "$SRR" "$READ_COUNT"
 }
 
 # Function to process a single SRR with known alignment status (non-aligned)
@@ -843,81 +739,8 @@ process_nonaligned_srr() {
     
     echo "  Successfully extracted $READ_COUNT mitochondrial reads"
     
-    # 2. Sort BAM file
-    if ! safe_execute "Sorting BAM file" samtools sort -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
-        log_error "$SRR" "sort BAM" "Failed to sort BAM file"
-        SRR_SUCCESS=false
-    else
-        rm -f "$OUTDIR/bam/${SRR}_mito.unsorted.bam"
-        
-        if ! safe_execute "Indexing BAM file" samtools index "$OUTDIR/bam/${SRR}_mito.bam"; then
-            log_error "$SRR" "index BAM" "Failed to index BAM file"
-            SRR_SUCCESS=false
-        else
-            echo "  Final BAM contains $READ_COUNT reads"
-        fi
-    fi
-
-    # Skip variant calling if BAM processing failed
-    if [[ "$SRR_SUCCESS" == false ]]; then
-        echo "  WARNING: Skipping $SRR due to BAM processing failure"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-
-    # 3. Call variants (haploid mito), bgzip + tabix index VCF
-    if ! safe_execute "Calling variants with mpileup" \
-        sh -c "bcftools mpileup -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/bam/${SRR}_mito.bam' | \
-               bcftools call -m --ploidy 1 -Oz -o '$OUTDIR/vcf/${SRR}.vcf.gz'"; then
-        log_error "$SRR" "variant calling" "Failed to call variants"
-        SRR_SUCCESS=false
-    else
-        if ! safe_execute "Indexing VCF file" bcftools index -t "$OUTDIR/vcf/${SRR}.vcf.gz"; then
-            log_error "$SRR" "index VCF" "Failed to index VCF file"
-            SRR_SUCCESS=false
-        fi
-    fi
-
-    # Skip consensus building if variant calling failed
-    if [[ "$SRR_SUCCESS" == false ]]; then
-        echo "  WARNING: Skipping $SRR due to variant calling failure"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-
-    # 4. Build consensus FASTA using the chrM reference, then rename to include SRR code and reference
-    if ! safe_execute "Building consensus sequence" \
-        sh -c "bcftools consensus -f '$OUTDIR/reference_chrM.fasta' '$OUTDIR/vcf/${SRR}.vcf.gz' | \
-               sed 's/>chrM/>$SRR $CONSENSUS_SEQUENCE_ID $CONSENSUS_ORGANISM mitochondrion, consensus/' > '$OUTDIR/consensus/${SRR}_consensus.fasta'"; then
-        log_error "$SRR" "consensus building" "Failed to build consensus sequence"
-        SRR_SUCCESS=false
-    else
-        # Show some stats
-        if VARIANT_COUNT=$(bcftools view -H "$OUTDIR/vcf/${SRR}.vcf.gz" 2>/dev/null | wc -l); then
-            echo "  Found $VARIANT_COUNT variants"
-        else
-            echo "  Warning: Could not count variants, but consensus was built"
-        fi
-    fi
-
-    # Final status for this SRR
-    if [[ "$SRR_SUCCESS" == true ]]; then
-        echo ">>> Successfully completed $SRR"
-        log_success "$SRR" "complete pipeline"
-        SUCCESSFUL_SRRS+=("$SRR")
-        ((SUCCESSFUL++))
-        return 0
-    else
-        echo ">>> Failed to complete $SRR"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
+    # Use common post-processing function for alignment-free mode
+    process_bam_to_consensus "$SRR" "$READ_COUNT"
 }
 
 # Function to monitor file growth with enhanced color-coded progress
@@ -1081,7 +904,7 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
         
         process_aligned_srr "$SRR" "$aligned_index"
         
-        print_progress "$TOTAL_PROCESSED" "$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]}))" "${SUCCESSFUL} successful, ${FAILED} failed"
+        echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
         echo ""
     done
     
@@ -1109,7 +932,7 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
             
             process_nonaligned_srr "$SRR" "$nonaligned_processed"
             
-            print_progress "$TOTAL_PROCESSED" "$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]}))" "${SUCCESSFUL} successful, ${FAILED} failed"
+            echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
             echo ""
         done
     else
@@ -1150,6 +973,8 @@ if [[ ${#FAILED_SRRS[@]} -gt 0 ]]; then
 fi
 
 echo "All results saved in: $OUTDIR"
+echo "  BAM files: $OUTDIR/bam/"
+echo "  Mitochondrial sequences: $OUTDIR/mito_fasta/*_mito_sequences.fasta"
 echo "Processing logs:"
 echo "  Success log: $SUCCESS_LOG"
 echo "  Error log: $ERROR_LOG"

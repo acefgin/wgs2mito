@@ -1,6 +1,6 @@
 # AWS Deployment Guide for Mitochondrial Pipeline
 
-Complete guide for deploying and running the AWS-optimized mitochondrial consensus pipeline on Amazon EC2.
+Complete guide for deploying and running the AWS-optimized mitochondrial sequence extraction pipeline (alignment-free) on Amazon EC2.
 
 ## 📋 Table of Contents
 

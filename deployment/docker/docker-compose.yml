@@ -1,4 +1,4 @@
-# Docker Compose Configuration for Mitochondrial Pipeline
+# Docker Compose Configuration for Mitochondrial Sequence Extraction Pipeline (Alignment-Free)
 # 
 # Provides multiple deployment scenarios:
 # 1. Local development and testing
