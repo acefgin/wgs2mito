@@ -54,22 +54,22 @@ docker-compose --version
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/your-repo/mitochondrial-pipeline
-cd mitochondrial-pipeline
+git clone https://github.com/cxl-garage/thylacine-wgs2mito_pipeline
+cd thylacine-wgs2mito_pipeline
 
 # 2. Build the container
-docker build -t mito-pipeline-aws .
+cd deployment
+docker build -f docker/Dockerfile -t mito-pipeline-aws .
 
 # 3. Prepare your data
-mkdir -p data results reference
+mkdir -p data results
 echo "SRR13735263" > data/srr_list.txt
-# Copy your reference genome to reference/reference_mt.fasta
 
-# 4. Run the pipeline
+# 4. Run the pipeline (reference genome is already in ../reference/)
 docker run --rm \
   -v $(pwd)/data:/data:ro \
   -v $(pwd)/results:/pipeline/results:rw \
-  -v $(pwd)/reference:/pipeline/reference:ro \
+  -v $(pwd)/../reference:/pipeline/reference:ro \
   -e AWS_ACCESS_KEY_ID="your_key" \
   -e AWS_SECRET_ACCESS_KEY="your_secret" \
   mito-pipeline-aws process /data/srr_list.txt
@@ -95,14 +95,16 @@ docker-compose run --rm mito-pipeline process-single SRR13735263
 
 ```yaml
 # docker-compose.dev.yml
-version: '3.8'
 services:
   mito-pipeline:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     volumes:
-      - ./data:/data:ro
+      - ./data:/data:ro                   # SRR lists and input data
       - ./results:/pipeline/results:rw
-      - ./scripts:/pipeline/scripts:rw  # Live script editing
+      - ../../reference:/pipeline/reference:ro # Reference genomes from project root
+      - ./scripts:/pipeline/scripts:rw   # Live script editing
     environment:
       - PARALLEL_JOBS=2
       - THREADS_PER_JOB=2
@@ -118,9 +120,14 @@ docker run --rm mito-pipeline-aws benchmark
 # Test specific functionality
 docker run --rm mito-pipeline-aws help
 
-# Test with sample data
+# Test with sample data (using existing reference genome)
+mkdir -p test-data test-results
+echo "SRR13735263" > test-data/srr_list.txt
+
 docker run --rm \
   -v $(pwd)/test-data:/data:ro \
+  -v $(pwd)/test-results:/pipeline/results:rw \
+  -v $(pwd)/../reference:/pipeline/reference:ro \
   mito-pipeline-aws process-single SRR13735263
 ```
 
@@ -144,7 +151,9 @@ aws ecr get-login-password --region us-east-1 | \
   docker login --username AWS --password-stdin \
   123456789012.dkr.ecr.us-east-1.amazonaws.com
 
-docker build -t mito-pipeline-aws .
+# Build from deployment directory
+cd deployment
+docker build -f docker/Dockerfile -t mito-pipeline-aws .
 docker tag mito-pipeline-aws:latest \
   123456789012.dkr.ecr.us-east-1.amazonaws.com/mito-pipeline-aws:latest
 docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/mito-pipeline-aws:latest
@@ -353,7 +362,41 @@ docker inspect mito-pipeline-main | grep Health -A 10
 docker run --rm mito-pipeline-aws benchmark
 ```
 
-#### 2. AWS Credentials Issues
+#### 2. Reference Genome Not Found Error
+
+**Error**: `Failed to open the file reference_mt.fasta : No such file or directory`
+
+**Solution**: Ensure the reference genome is mounted correctly:
+
+```bash
+# Verify the reference genome exists in the project
+ls -la ../../reference/reference_mt.fasta
+
+# Check file content
+head ../../reference/reference_mt.fasta
+
+# Run with correct volume mapping (from deployment/docker/ directory)
+docker run --rm \
+  -v $(pwd)/data:/data:ro \
+  -v $(pwd)/results:/pipeline/results:rw \
+  -v $(pwd)/../../reference:/pipeline/reference:ro \
+  mito-pipeline-aws process-single SRR13735263
+```
+
+**For docker-compose users**: The docker-compose.yml automatically mounts the reference folder. Make sure your directory structure is:
+```
+project-root/
+├── reference/
+│   ├── reference_mt.fasta
+│   └── reference_mt.fasta.fai
+└── deployment/docker/
+    ├── docker-compose.yml
+    ├── data/
+    │   └── srr_list.txt
+    └── results/
+```
+
+#### 3. AWS Credentials Issues
 
 ```bash
 # Test AWS access
@@ -367,7 +410,7 @@ docker run --rm \
 "taskRoleArn": "arn:aws:iam::123456789012:role/MitoPipelineTaskRole"
 ```
 
-#### 3. Memory Issues
+#### 4. Memory Issues
 
 ```bash
 # Check memory usage
@@ -380,7 +423,7 @@ docker run --rm \
   mito-pipeline-aws process /data/srr_list.txt
 ```
 
-#### 4. Storage Issues
+#### 5. Storage Issues
 
 ```bash
 # Check disk usage

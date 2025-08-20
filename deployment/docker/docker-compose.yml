@@ -5,14 +5,14 @@
 # 2. Production deployment with monitoring
 # 3. Distributed processing across multiple containers
 
-version: '3.8'
+
 
 services:
   # Main pipeline service
   mito-pipeline:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: docker/Dockerfile
       args:
         - BUILD_DATE=${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
     image: mito-pipeline-aws:latest
@@ -41,9 +41,9 @@ services:
     
     # Volume mounts
     volumes:
-      - ./data:/data:ro                    # Input data (read-only)
+      - ./data:/data:ro                    # Input data (SRR lists)
       - ./results:/pipeline/results:rw     # Output results
-      - ./reference:/pipeline/reference:ro # Reference genomes
+      - ../../reference:/pipeline/reference_source:ro # Reference genomes (read-only source)
       - /tmp:/tmp:rw                       # Temporary files
       - pipeline-logs:/pipeline/logs:rw    # Persistent logs
     
@@ -57,7 +57,7 @@ services:
     
     # Health check
     healthcheck:
-      test: ["/pipeline/scripts/container_healthcheck.sh"]
+      test: ["CMD", "/pipeline/scripts/container_healthcheck.sh"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -55,9 +55,9 @@ print_usage() {
 init_container() {
     echo -e "${BLUE}🔧 Initializing container environment...${NC}"
     
-    # Source conda environment
-    source /opt/conda/etc/profile.d/conda.sh
-    conda activate base
+    # Source micromamba environment
+    eval "$(micromamba shell hook --shell bash)"
+    micromamba activate base
     
     # Create necessary directories
     mkdir -p /pipeline/{results,logs,temp}
@@ -166,13 +166,21 @@ process_srr_list() {
     echo -e "  SRR list: $srr_file"
     echo -e "  Output directory: $FAST_STORAGE_PATH"
     
-    # Copy reference genome if provided
-    if [[ -f "/data/reference_mt.fasta" ]]; then
+    # Copy reference genome to writable location
+    mkdir -p /pipeline/reference
+    if [[ -f "/pipeline/reference_source/reference_mt.fasta" ]]; then
+        cp "/pipeline/reference_source/reference_mt.fasta" "/pipeline/reference/"
+        if [[ -f "/pipeline/reference_source/reference_mt.fasta.fai" ]]; then
+            cp "/pipeline/reference_source/reference_mt.fasta.fai" "/pipeline/reference/"
+        fi
+        echo -e "  ${GREEN}✓ Reference genome copied to writable location${NC}"
+    elif [[ -f "/data/reference_mt.fasta" ]]; then
         cp "/data/reference_mt.fasta" "/pipeline/reference/"
-        echo -e "  ${GREEN}✓ Reference genome loaded${NC}"
+        echo -e "  ${GREEN}✓ Reference genome copied from /data/reference_mt.fasta${NC}"
     else
-        echo -e "  ${YELLOW}⚠ No reference genome found at /data/reference_mt.fasta${NC}"
-        echo -e "  ${YELLOW}  Using default reference (if available)${NC}"
+        echo -e "  ${YELLOW}⚠ No reference genome found${NC}"
+        echo -e "  ${YELLOW}  Checked: /pipeline/reference_source/reference_mt.fasta and /data/reference_mt.fasta${NC}"
+        echo -e "  ${YELLOW}  Pipeline may fail if reference is required${NC}"
     fi
     
     # Start monitoring if enabled
@@ -237,7 +245,7 @@ create_healthcheck() {
 #!/bin/bash
 # Container health check
 
-# Check if conda environment is active
+# Check if micromamba environment is active
 if ! command -v samtools >/dev/null 2>&1; then
     echo "Health check failed: samtools not available"
     exit 1
