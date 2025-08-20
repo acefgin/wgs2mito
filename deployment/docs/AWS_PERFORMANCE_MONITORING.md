@@ -870,7 +870,7 @@ for config in "${CONFIGS[@]}"; do
     duration=$((end_time - start_time))
     
     # Count successful completions
-    completed=$(find mito_results/consensus -name "*.fasta" | wc -l)
+    completed=$(find mito_results/mito_fasta -name "*_mito_sequences.fasta" | wc -l)
     
     echo "Config: $config jobs | Duration: ${duration}s | Completed: $completed"
     

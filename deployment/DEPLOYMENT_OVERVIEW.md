@@ -1,6 +1,6 @@
 # Deployment Overview
 
-This document provides a high-level overview of all deployment options available for the AWS-optimized mitochondrial pipeline.
+This document provides a high-level overview of all deployment options available for the AWS-optimized mitochondrial sequence extraction pipeline (alignment-free version).
 
 ## 🎯 Deployment Options
 

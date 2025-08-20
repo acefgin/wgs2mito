@@ -16,7 +16,7 @@ Comprehensive guide for minimizing costs while maximizing performance for the mi
 
 ## 🌟 Overview
 
-Running bioinformatics pipelines on AWS can be cost-effective with proper optimization. This guide provides strategies to minimize costs while maintaining high performance for your mitochondrial consensus pipeline.
+Running bioinformatics pipelines on AWS can be cost-effective with proper optimization. This guide provides strategies to minimize costs while maintaining high performance for your mitochondrial sequence extraction pipeline (alignment-free).
 
 ### Key Cost Factors
 
@@ -213,8 +213,8 @@ handle_interruption() {
     # Create resumable job list
     if [[ -f "srr_list.txt" ]]; then
         # Get completed SRRs
-        completed_srrs=$(find mito_results/consensus -name "*.fasta" | \
-                        sed 's/.*\/\([^_]*\)_consensus.fasta/\1/' | sort)
+        completed_srrs=$(find mito_results/mito_fasta -name "*_mito_sequences.fasta" | \
+                        sed 's/.*\/\([^_]*\)_mito_sequences.fasta/\1/' | sort)
         
         # Create remaining SRR list
         comm -23 <(sort srr_list.txt) <(echo "$completed_srrs") > remaining_srrs.txt
@@ -422,8 +422,7 @@ if [[ -n "$S3_BACKUP_BUCKET" ]]; then
     find "$RESULTS_DIR" -name "*.bam" -mtime +$CLEANUP_DAYS -exec \
         bash -c 'aws s3 cp "$1" "s3://'$S3_BACKUP_BUCKET'/archive/$(basename "$1")" && rm "$1"' _ {} \;
     
-    find "$RESULTS_DIR" -name "*.vcf.gz" -mtime +$CLEANUP_DAYS -exec \
-        bash -c 'aws s3 cp "$1" "s3://'$S3_BACKUP_BUCKET'/archive/$(basename "$1")" && rm "$1"' _ {} \;
+    # Note: VCF files not created in alignment-free mode
 fi
 
 # Clean up temporary files

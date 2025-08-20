@@ -91,11 +91,10 @@ get_pipeline_stats() {
     running=$(ps aux | grep -E "(parallel|sam-dump|fasterq-dump|bwa|samtools)" | grep -v grep | wc -l)
     
     # Count output files
-    local consensus_files=$(find /pipeline/results/consensus -name "*.fasta" 2>/dev/null | wc -l || echo "0")
+    local mito_fasta_files=$(find /pipeline/results/mito_fasta -name "*_mito_sequences.fasta" 2>/dev/null | wc -l || echo "0")
     local bam_files=$(find /pipeline/results/bam -name "*.bam" 2>/dev/null | wc -l || echo "0")
-    local vcf_files=$(find /pipeline/results/vcf -name "*.vcf.gz" 2>/dev/null | wc -l || echo "0")
     
-    echo "$completed,$failed,$running,$consensus_files,$bam_files,$vcf_files"
+    echo "$completed,$failed,$running,$mito_fasta_files,$bam_files,0"
 }
 
 display_monitor() {
@@ -121,7 +120,7 @@ display_monitor() {
         # Pipeline status
         echo -e "\n${BOLD}🧬 Pipeline Status${NC}"
         local pipeline_stats=$(get_pipeline_stats)
-        IFS=',' read -r completed failed running consensus_files bam_files vcf_files <<< "$pipeline_stats"
+        IFS=',' read -r completed failed running mito_fasta_files bam_files vcf_files <<< "$pipeline_stats"
         
         echo -e "${CYAN}Job Status:${NC}"
         echo -e "  ${GREEN}Completed: $completed${NC}"
@@ -129,9 +128,9 @@ display_monitor() {
         echo -e "  ${YELLOW}Running: $running${NC}"
         
         echo -e "${CYAN}Output Files:${NC}"
-        echo -e "  Consensus: $consensus_files"
+        echo -e "  Mitochondrial sequences: $mito_fasta_files"
         echo -e "  BAM files: $bam_files"
-        echo -e "  VCF files: $vcf_files"
+        echo -e "  VCF files: 0 (alignment-free mode)"
         
         # Active processes
         echo -e "\n${BOLD}🔄 Active Processes${NC}"

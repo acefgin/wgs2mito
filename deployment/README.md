@@ -1,6 +1,6 @@
 # Deployment Directory
 
-This directory contains all deployment-related files for the AWS-optimized mitochondrial pipeline, organized into logical subdirectories for easy navigation and management.
+This directory contains all deployment-related files for the AWS-optimized mitochondrial sequence extraction pipeline (alignment-free version), organized into logical subdirectories for easy navigation and management.
 
 ## 📁 Directory Structure
 
@@ -17,7 +17,7 @@ deployment/
 │   └── aws-batch-job-definition.json   # AWS Batch job definition
 │
 ├── scripts/                    # Deployment and container scripts
-│   ├── seqGet_aws.sh          # AWS-optimized pipeline script
+│   ├── seqGet_aws.sh          # AWS-optimized alignment-free pipeline script
 │   ├── setup_aws_environment.sh # EC2 environment setup
 │   ├── container_entrypoint.sh # Docker container entrypoint
 │   ├── monitor_container.sh    # Container monitoring
