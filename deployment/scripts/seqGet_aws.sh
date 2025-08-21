@@ -228,7 +228,7 @@ if command -v vdb-config >/dev/null 2>&1; then
     echo -e "  ${PROCESSING_SYMBOL} Verifying SRA configuration..."
     
     # Show current settings to confirm our configuration is active
-    local cache_root=$(vdb-config --list 2>/dev/null | grep '/repository/user/main/public/root' | cut -d'=' -f2 | tr -d ' "' || echo "not_set")
+    cache_root=$(vdb-config --list 2>/dev/null | grep '/repository/user/main/public/root' | cut -d'=' -f2 | tr -d ' "' 2>/dev/null || echo "not_set")
     if [[ "$cache_root" == *"${MOUNT}"* ]]; then
         echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache properly configured on mounted volume: ${CYAN}$cache_root${NC}"
     else
