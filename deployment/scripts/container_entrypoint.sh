@@ -70,7 +70,7 @@ init_container() {
         export TEMP="/mnt/data1/tmp"
         mkdir -p "$TMPDIR"
         echo "Container using large storage for temporary files: $TMPDIR"
-    elif [[ -n "$TMPDIR" ]] && [[ -d "$(dirname "$TMPDIR")" ]]; then
+    elif [[ -n "${TMPDIR:-}" ]] && [[ -d "$(dirname "${TMPDIR:-}")" ]]; then
         mkdir -p "$TMPDIR"
         echo "Container using configured temporary directory: $TMPDIR"
     else
