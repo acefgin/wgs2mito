@@ -19,6 +19,13 @@ setup_colors() {
     export CYAN='\033[0;36m'
     export WHITE='\033[1;37m'
     export GRAY='\033[0;90m'
+    export BRIGHT_RED='\033[1;31m'
+    export BRIGHT_GREEN='\033[1;32m'
+    export BRIGHT_YELLOW='\033[1;33m'
+    export BRIGHT_BLUE='\033[1;34m'
+    export BRIGHT_PURPLE='\033[1;35m'
+    export BRIGHT_CYAN='\033[1;36m'
+    export BRIGHT_WHITE='\033[1;37m'
     export NC='\033[0m' # No Color
     export BOLD='\033[1m'
     export DIM='\033[2m'
@@ -675,11 +682,11 @@ cleanup_workers() {
     echo
     read -p "Run storage optimization to free up /dev/root space? [Y/n]: " run_optimization
     if [[ ! "$run_optimization" =~ ^[Nn] ]]; then
-        if [[ -f "$WORK_DIR/scripts/optimize_storage.sh" ]]; then
+        if [[ -f "$SCRIPT_DIR/storage_optimization.sh" ]]; then
             print_info "Running storage optimization..."
-            "$WORK_DIR/scripts/optimize_storage.sh" <<< "7"
+            "$SCRIPT_DIR/storage_optimization.sh" --yes
         else
-            print_warning "Storage optimization script not found"
+            print_warning "Storage optimization script not found at $SCRIPT_DIR/storage_optimization.sh"
         fi
     fi
 }
