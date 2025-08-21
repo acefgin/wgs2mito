@@ -38,13 +38,20 @@ services:
       - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN}
       - S3_BACKUP_BUCKET=${S3_BACKUP_BUCKET}
       - ENABLE_MONITORING=true
+      - TMPDIR=/mnt/data1/tmp
+      - TMP=/mnt/data1/tmp
+      - TEMP=/mnt/data1/tmp
+      - SRA_DISABLE_CACHE=1
+      - VDB_CONFIG_NO_USER_SETTINGS=1
+      - NCBI_SETTINGS=""
     
     # Volume mounts
     volumes:
       - ./data:/data:ro                    # Input data (SRR lists)
       - ./results:/pipeline/results:rw     # Output results
       - ../../reference:/pipeline/reference_source:ro # Reference genomes (read-only source)
-      - /tmp:/tmp:rw                       # Temporary files
+      - /tmp:/tmp:rw                       # Temporary files (small cache only)
+      - /mnt/data1:/mnt/data1:rw           # Large storage for temporary files
       - pipeline-logs:/pipeline/logs:rw    # Persistent logs
     
     # Network configuration
