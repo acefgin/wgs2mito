@@ -34,6 +34,7 @@ ENABLE_PARALLEL="${ENABLE_PARALLEL:-true}"
 
 # Storage configuration - use mounted storage for temporary files
 if [[ -d "/mnt/data1" ]]; then
+    export MOUNT="/mnt/data1"
     export TMPDIR="/mnt/data1/tmp"
     export TMP="/mnt/data1/tmp"
     export TEMP="/mnt/data1/tmp"
@@ -41,12 +42,14 @@ if [[ -d "/mnt/data1" ]]; then
     mkdir -p "$TMPDIR"
     echo "Using large storage for temporary files: $TMPDIR"
 elif [[ -d "/pipeline/results" ]]; then
+    export MOUNT="/pipeline/results"
     export TMPDIR="/pipeline/results/temp"  # FIX: This was missing in original
     export TMP="/pipeline/results/temp"
     export TEMP="/pipeline/results/temp"
     mkdir -p "$TMPDIR"
     echo "Using pipeline results for temporary files: $TMPDIR"
 else
+    export MOUNT="/tmp"
     export TMPDIR="/tmp"
     export TMP="/tmp"
     export TEMP="/tmp"
@@ -196,94 +199,87 @@ setup_colors
 # Create output directories (no VCF directory needed in alignment-free mode)
 mkdir -p "$OUTDIR"/{bam,mito_fasta}
 
-# Explicitly configure SRA tools to prevent local cache creation
+# Configure SRA tools to use mounted volume for caching (optimized approach)
 print_section "SRA CONFIGURATION"
-echo -e "${BLUE}${INFO_SYMBOL}${NC} Configuring SRA tools to prevent local cache creation..."
+echo -e "${BLUE}${INFO_SYMBOL}${NC} Configuring SRA tools to use mounted volume for efficient caching..."
 
-# Comprehensive SRA environment variables (single source of truth)
-export SRA_DISABLE_CACHE=1
-export NCBI_SETTINGS=""
-export VDB_CONFIG_NO_USER_SETTINGS=1
+# Create SRA settings file on mounted volume for proper cache management
+export NCBI_SETTINGS="${MOUNT}/.ncbi/user-settings.mkfg"
+mkdir -p "${MOUNT}/.ncbi" "${MOUNT}/ncbi-cache" "${MOUNT}/ncbi-cache-process"
+
+# Write optimized SRA settings file that pins cache to the mounted volume
+cat > "${NCBI_SETTINGS}" <<EOF
+/repository/user/main/public/cache-enabled = "true"
+/repository/user/main/public/root = "${MOUNT}/ncbi-cache"
+/repository/user/main/local-root = "${MOUNT}/ncbi-cache-process"
+EOF
+
+echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Created SRA settings file: ${CYAN}${NCBI_SETTINGS}${NC}"
+
+# SRA runtime directories (all on the mount)
+export SRA_CACHEDIR="${MOUNT}/ncbi-cache-process"
+export NCBI_HOME="${MOUNT}"
+export VDB_ROOT="${MOUNT}/ncbi-cache-process"
 export SRA_NO_AUTO_DOWNLOAD=1
 export NCBI_VDB_QUALITY=R
-export VDB_CACHE_SIZE=0
-export SRA_CACHEDIR="$TMPDIR/sra"
-export NCBI_HOME="$TMPDIR/ncbi"
-export VDB_ROOT="$TMPDIR/vdb"
 
-# Method 2: Configure vdb-config to use large storage for any temporary files
+# Verify SRA configuration and show cache locations
 if command -v vdb-config >/dev/null 2>&1; then
-    echo -e "  ${PROCESSING_SYMBOL} Configuring vdb-config to use large storage temporary directory..."
-    # Set cache to use our configured TMPDIR (which points to large storage)
-    SRA_CACHE_DIR="${TMPDIR}/sra/cache-$$"
-    mkdir -p "$SRA_CACHE_DIR"
+    echo -e "  ${PROCESSING_SYMBOL} Verifying SRA configuration..."
     
-    # More comprehensive vdb-config settings
-    vdb-config --set /repository/user/main/public/root="$SRA_CACHE_DIR" >/dev/null 2>&1 || true
-    vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
-    vdb-config --set /tools/prefetch/download_to_cache="false" >/dev/null 2>&1 || true
-    vdb-config --set /repository/user/cache-disabled="true" >/dev/null 2>&1 || true
-    vdb-config --set /repository/site/disabled="true" >/dev/null 2>&1 || true
-    vdb-config --set /repository/remote/disabled="false" >/dev/null 2>&1 || true  # Keep remote access
-    
-    echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache configured to use large storage: ${CYAN}$SRA_CACHE_DIR${NC}"
+    # Show current settings to confirm our configuration is active
+    local cache_root=$(vdb-config --list 2>/dev/null | grep '/repository/user/main/public/root' | cut -d'=' -f2 | tr -d ' "' || echo "not_set")
+    if [[ "$cache_root" == *"${MOUNT}"* ]]; then
+        echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache properly configured on mounted volume: ${CYAN}$cache_root${NC}"
+    else
+        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} SRA configuration may not be active, cache root: $cache_root"
+    fi
 else
-    echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} vdb-config not available, relying on environment variables"
-    SRA_CACHE_DIR="${TMPDIR}/sra/cache-$$"
-    mkdir -p "$SRA_CACHE_DIR"
+    echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} vdb-config not available, relying on NCBI_SETTINGS file"
 fi
 
-# Method 3: Create comprehensive cache redirection
-echo -e "  ${PROCESSING_SYMBOL} Setting up comprehensive cache redirection..."
-# Create symbolic links to redirect common cache locations to large storage
-mkdir -p "$TMPDIR/redirected_caches"
-if [[ ! -L "$HOME/.ncbi" ]] && [[ ! -d "$HOME/.ncbi" ]]; then
-    ln -sf "$TMPDIR/redirected_caches/ncbi" "$HOME/.ncbi" 2>/dev/null || true
-fi
-if [[ ! -L "$HOME/ncbi" ]] && [[ ! -d "$HOME/ncbi" ]]; then
-    ln -sf "$TMPDIR/redirected_caches/ncbi" "$HOME/ncbi" 2>/dev/null || true
-fi
+# Set process-specific cache directory for additional belt-and-suspenders
+SRA_CACHE_DIR="${MOUNT}/ncbi-cache-process/cache-$$"
+mkdir -p "$SRA_CACHE_DIR"
 
-# Method 3: Ensure streaming-only operations
-echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Configured for streaming-only operations (no permanent cache files)"
+# Create fasterq-dump specific temp directories on mounted volume
+echo -e "  ${PROCESSING_SYMBOL} Setting up fasterq-dump temp directories..."
+export FASTERQ_TEMP_DIR="${MOUNT}/tmp/fasterq"
+export FASTERQ_OUTPUT_DIR="${OUTDIR}/mito_fasta"
+mkdir -p "$FASTERQ_TEMP_DIR" "$FASTERQ_OUTPUT_DIR"
 
-# Add comprehensive cleanup function for any temporary cache that might be created
+echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Configured SRA tools to use mounted volume for all caching and temp operations"
+echo -e "    ${CYAN}Cache directory:${NC} ${MOUNT}/ncbi-cache"
+echo -e "    ${CYAN}Process cache:${NC} ${MOUNT}/ncbi-cache-process"
+echo -e "    ${CYAN}fasterq-dump temp:${NC} ${FASTERQ_TEMP_DIR}"
+
+# Comprehensive cleanup function for SRA cache and temp files (optimized for mounted volume)
 cleanup_sra_cache() {
-    echo "  Cleaning up any temporary SRA cache files..."
-    # Remove the temporary cache directory we set (now on large storage)
+    echo "  Cleaning up SRA cache and temporary files..."
+    
+    # Clean up process-specific cache directory (on mounted volume)
     rm -rf "${SRA_CACHE_DIR}" 2>/dev/null || true
-    rm -rf "${TMPDIR}/sra-cache-"* 2>/dev/null || true
-    rm -rf "${TMPDIR}/sra/"* 2>/dev/null || true
-    rm -rf "${TMPDIR}/ncbi" 2>/dev/null || true
-    rm -rf "${TMPDIR}/vdb" 2>/dev/null || true
-    rm -rf "${TMPDIR}/redirected_caches" 2>/dev/null || true
     
-    # Remove any other common SRA cache locations that might have been created
-    # Only remove if they are symbolic links (we created them) or empty
-    if [[ -L ~/.ncbi ]]; then
-        rm -f ~/.ncbi 2>/dev/null || true
-    elif [[ -d ~/.ncbi ]] && [[ -z "$(ls -A ~/.ncbi 2>/dev/null)" ]]; then
-        rmdir ~/.ncbi 2>/dev/null || true
-    fi
+    # Clean up fasterq-dump temp directories (on mounted volume)
+    rm -rf "${FASTERQ_TEMP_DIR}/"* 2>/dev/null || true
     
-    if [[ -L ~/ncbi ]]; then
-        rm -f ~/ncbi 2>/dev/null || true
-    elif [[ -d ~/ncbi ]] && [[ -z "$(ls -A ~/ncbi 2>/dev/null)" ]]; then
-        rmdir ~/ncbi 2>/dev/null || true
-    fi
+    # Clean up any remaining process-specific temp directories
+    rm -rf "${MOUNT}/ncbi-cache-process/cache-"* 2>/dev/null || true
+    rm -rf "${MOUNT}/tmp/fasterq/"* 2>/dev/null || true
     
-    # Remove any local sra cache directories in the current working directory
+    # Remove any temporary files that might have been created in /tmp (safety net)
+    rm -rf /tmp/sra* 2>/dev/null || true
+    rm -rf /tmp/ncbi* 2>/dev/null || true
+    rm -rf /tmp/fasterq* 2>/dev/null || true
+    rm -rf /tmp/*sam* 2>/dev/null || true
+    rm -rf /tmp/*bam* 2>/dev/null || true
+    
+    # Clean up any old-style cache directories in the current working directory
     rm -rf ./sra 2>/dev/null || true
     rm -rf ./ncbi 2>/dev/null || true
     rm -rf ./.ncbi 2>/dev/null || true
     
-    # Clean up any remaining temporary files that might have been created in /tmp
-    rm -rf /tmp/sra* 2>/dev/null || true
-    rm -rf /tmp/ncbi* 2>/dev/null || true
-    rm -rf /tmp/*sam* 2>/dev/null || true
-    rm -rf /tmp/*bam* 2>/dev/null || true
-    
-    echo "  SRA cache cleanup completed"
+    echo "  SRA cache cleanup completed (kept permanent cache on mounted volume)"
 }
 
 # Set up trap to clean up cache on script exit
@@ -618,8 +614,13 @@ extract_mito_with_fastq() {
         return 1
     fi
     
-    # Use streaming approach: fasterq-dump directly to FASTA
-    echo "  Streaming FASTQ to FASTA conversion (no intermediate files)..."
+    # Use optimized fasterq-dump with explicit temp and output directories on mounted volume
+    echo "  Streaming FASTQ to FASTA conversion using mounted volume for temp files..."
+    
+    # Use mounted volume directories for all fasterq-dump operations
+    local fq_tmp="${FASTERQ_TEMP_DIR}/${srr}_$$"
+    local fq_out="$FASTERQ_OUTPUT_DIR"
+    mkdir -p "$fq_tmp" "$fq_out"
     
     # Try to detect if data is paired-end by checking metadata first
     local is_paired=false
@@ -647,9 +648,9 @@ extract_mito_with_fastq() {
     local mito_fasta="$OUTDIR/mito_fasta/${srr}_mito_sequences.fasta"
     
     if [[ "$is_paired" == true ]]; then
-        echo "  Attempting paired-end FASTQ to FASTA conversion..."
-        # Try paired-end with split files
-        if (fasterq-dump --stdout --no-cache --split-3 "$srr" 2>/dev/null | \
+        echo "  Attempting paired-end FASTQ to FASTA conversion (temp dir: $fq_tmp)..."
+        # Try paired-end with split files using explicit temp and output directories
+        if (fasterq-dump --stdout --no-cache --split-3 -t "$fq_tmp" -O "$fq_out" "$srr" 2>/dev/null | \
             awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
             extraction_success=true
             echo "  Paired-end FASTQ to FASTA conversion successful"
@@ -658,13 +659,16 @@ extract_mito_with_fastq() {
     
     # If paired-end failed or we detected single-end, try single-end
     if [[ "$extraction_success" == false ]]; then
-        echo "  Attempting single-end FASTQ to FASTA conversion..."
-        if (fasterq-dump --stdout --no-cache "$srr" 2>/dev/null | \
+        echo "  Attempting single-end FASTQ to FASTA conversion (temp dir: $fq_tmp)..."
+        if (fasterq-dump --stdout --no-cache -t "$fq_tmp" -O "$fq_out" "$srr" 2>/dev/null | \
             awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
             extraction_success=true
             echo "  Single-end FASTQ to FASTA conversion successful"
         fi
     fi
+    
+    # Clean up process-specific temp directory after extraction
+    rm -rf "$fq_tmp" 2>/dev/null || true
     
     if [[ "$extraction_success" == false ]]; then
         log_error "$srr" "FASTQ extraction" "Failed to extract FASTQ sequences"
@@ -1307,8 +1311,9 @@ export -f show_parallel_progress
 
 # Export all environment variables for parallel processing
 # Core configuration
-export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP
+export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP MOUNT
 export USE_COLORS PROGRESS_UPDATE_INTERVAL USE_UNICODE
+export FASTERQ_TEMP_DIR FASTERQ_OUTPUT_DIR
 
 # Color variables (already set by setup_colors)
 export RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC
@@ -1324,8 +1329,8 @@ export SAMTOOLS_TEMP_DIR BCFTOOLS_TEMP_DIR JAVA_TMP_DIR _JAVA_OPTIONS
 export GZIP_TMPDIR SORT_TMPDIR
 
 # SRA environment variables (already set above)
-export SRA_CACHEDIR NCBI_HOME VDB_ROOT SRA_DISABLE_CACHE NCBI_SETTINGS
-export VDB_CONFIG_NO_USER_SETTINGS SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY VDB_CACHE_SIZE
+export SRA_CACHEDIR NCBI_HOME VDB_ROOT NCBI_SETTINGS SRA_CACHE_DIR
+export SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY
 
 # Export TOOLS_AVAILABLE associative array for parallel processing
 # Since associative arrays can't be directly exported, we export each key-value pair
