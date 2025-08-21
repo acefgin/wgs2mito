@@ -21,8 +21,9 @@ set -uo pipefail
 # CONFIGURATION SECTION
 # ============================================================================
 # Main configuration - modify these variables as needed
-OUTDIR="mito_results"
-REF="/pipeline/reference/reference_mt.fasta"
+# Use mounted volume directory for container compatibility
+OUTDIR="${OUTDIR:-/pipeline/results}"
+REF="${REF:-/pipeline/reference/reference_mt.fasta}"
 ERROR_LOG="$OUTDIR/processing_errors.log"
 SUCCESS_LOG="$OUTDIR/processing_success.log"
 
@@ -400,7 +401,8 @@ check_sra_alignments() {
     echo "  Checking if SRA alignments are available for $srr..."
     
     # Check if sam-dump is available
-    if [[ "${TOOLS_AVAILABLE[sam-dump]:-false}" != "true" ]]; then
+    local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
+    if [[ "$sam_dump_available" != "true" ]]; then
         echo "  sam-dump not available, assuming no SRA alignments"
         return 1
     fi
@@ -448,7 +450,8 @@ extract_mito_with_sam_dump() {
     echo "  Attempting sam-dump extraction for region: $region (keeping original alignments)"
     
     # Check if sam-dump is available
-    if [[ "${TOOLS_AVAILABLE[sam-dump]:-false}" != "true" ]]; then
+    local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
+    if [[ "$sam_dump_available" != "true" ]]; then
         log_error "$srr" "sam-dump missing" "sam-dump command not found"
         return 1
     fi
@@ -496,7 +499,8 @@ extract_mito_with_fastq() {
     echo "  Using streaming fasterq-dump approach to extract FASTA sequences (no alignment)..."
     
     # Check required tools
-    if [[ "${TOOLS_AVAILABLE[fasterq-dump]:-false}" != "true" ]]; then
+    local fasterq_dump_available="${TOOL_fasterq_dump_AVAILABLE:-false}"
+    if [[ "$fasterq_dump_available" != "true" ]]; then
         log_error "$srr" "fasterq-dump missing" "fasterq-dump command not found"
         return 1
     fi
@@ -506,7 +510,8 @@ extract_mito_with_fastq() {
     
     # Try to detect if data is paired-end by checking metadata first
     local is_paired=false
-    if [[ "${TOOLS_AVAILABLE[sra-stat]:-false}" == "true" ]]; then
+    local sra_stat_available="${TOOL_sra_stat_AVAILABLE:-false}"
+    if [[ "$sra_stat_available" == "true" ]]; then
         local stat_output
         if stat_output=$(sra-stat --quick "$srr" 2>/dev/null); then
             if echo "$stat_output" | grep -q "nreads.*2\|spots.*paired"; then
@@ -804,7 +809,7 @@ process_nonaligned_srr() {
     process_bam_to_consensus "$SRR" "$READ_COUNT"
 }
 
-# Function to monitor file growth with enhanced color-coded progress
+# Function to monitor file growth with enhanced color-coded progress (optimized for parallel processing)
 monitor_progress() {
     local file="$1"
     local pid="$2"
@@ -814,101 +819,172 @@ monitor_progress() {
     # Use global color variables (already set by setup_colors)
     local progress_prefix=""
     if [[ -n "$srr_index" ]]; then
-        progress_prefix="${GRAY}[${srr_index}]${NC} "
+        progress_prefix="${GRAY}[Job ${srr_index}]${NC} "
     fi
     
-    echo -e "  ${progress_prefix}${BLUE}${GEAR_SYMBOL}${NC} Monitoring progress for: ${CYAN}$description${NC}"
+    # For parallel processing, use file-based logging instead of terminal updates
+    local progress_log="${TMPDIR}/progress_${pid}_${RANDOM}.log"
+    local is_parallel_context=false
     
-    local last_size=0
-    local stall_count=0
-    local process_exit_code=0
-    local update_count=0
-    
-    # Print initial progress line
-    if [[ "$USE_COLORS" == "true" ]]; then
-        printf "  ${BLUE}Progress:${NC} Waiting for file... "
-    else
-        printf "  Progress: Waiting for file...                        "
+    # Detect if we're in a parallel context (GNU parallel sets PARALLEL_PID)
+    if [[ -n "${PARALLEL_PID:-}" ]] || [[ -n "$srr_index" ]]; then
+        is_parallel_context=true
     fi
     
-    while kill -0 "$pid" 2>/dev/null; do
+    if [[ "$is_parallel_context" == true ]]; then
+        # In parallel context, use discrete progress updates to log files
+        echo "[$(date '+%H:%M:%S')] ${progress_prefix}Starting monitoring: $description" >> "$progress_log"
+        
+        local last_size=0
+        local stall_count=0
+        local process_exit_code=0
+        local last_update=0
+        
+        while kill -0 "$pid" 2>/dev/null; do
+            if [[ -f "$file" ]]; then
+                local current_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo "0")
+                local human_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0")
+                local current_time=$(date +%s)
+                
+                if [[ "$current_size" -gt "$last_size" ]]; then
+                    # Only log significant progress changes every 15 seconds to reduce log spam
+                    if [[ $((current_time - last_update)) -ge 15 ]]; then
+                        echo "[$(date '+%H:%M:%S')] ${progress_prefix}Progress: $human_size (growing)" >> "$progress_log"
+                        last_update=$current_time
+                    fi
+                    last_size="$current_size"
+                    stall_count=0
+                else
+                    ((stall_count++))
+                    local stall_seconds=$((stall_count * PROGRESS_UPDATE_INTERVAL))
+                    # Log stall warnings every 60 seconds
+                    if [[ "$stall_count" -gt $((60 / PROGRESS_UPDATE_INTERVAL)) ]] && [[ $((stall_seconds % 60)) -eq 0 ]]; then
+                        echo "[$(date '+%H:%M:%S')] ${progress_prefix}Warning: Stalled for ${stall_seconds}s at $human_size" >> "$progress_log"
+                    fi
+                fi
+            fi
+            sleep "$PROGRESS_UPDATE_INTERVAL"
+        done
+        
+        # Check if process completed successfully
+        wait "$pid"
+        process_exit_code=$?
+        
+        # Final status update
         if [[ -f "$file" ]]; then
-            local current_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo "0")
-            local human_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0")
-            
-            if [[ "$current_size" -gt "$last_size" ]]; then
-                # Clear line and update with growing progress
-                if [[ "$USE_COLORS" == "true" ]]; then
-                    printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${GREEN}✓${NC} (growing)" "$human_size"
-                else
-                    printf "\r  Progress: %s [OK] (growing)                    " "$human_size"
-                fi
-                last_size="$current_size"
-                stall_count=0
+            local final_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "unknown")
+            if [[ $process_exit_code -eq 0 ]]; then
+                echo "[$(date '+%H:%M:%S')] ${progress_prefix}Complete: $final_size ✓" >> "$progress_log"
             else
-                ((stall_count++))
-                local stall_seconds=$((stall_count * PROGRESS_UPDATE_INTERVAL))
-                if [[ "$stall_count" -gt $((60 / PROGRESS_UPDATE_INTERVAL)) ]]; then  # 60 seconds of no growth
-                    if [[ "$USE_COLORS" == "true" ]]; then
-                        printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${YELLOW}%s${NC} ${YELLOW}⚠${NC} (stalled ${stall_seconds}s)" "$human_size"
-                    else
-                        printf "\r  Progress: %s [WARN] (stalled %ds)               " "$human_size" "$stall_seconds"
-                    fi
-                elif [[ "$stall_count" -gt $((30 / PROGRESS_UPDATE_INTERVAL)) ]]; then  # 30 seconds of no growth
-                    if [[ "$USE_COLORS" == "true" ]]; then
-                        printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${YELLOW}%s${NC} ${YELLOW}●${NC} (no growth ${stall_seconds}s)" "$human_size"
-                    else
-                        printf "\r  Progress: %s [SLOW] (no growth %ds)             " "$human_size" "$stall_seconds"
-                    fi
-                else
-                    if [[ "$USE_COLORS" == "true" ]]; then
-                        printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${BLUE}●${NC} (processing)" "$human_size"
-                    else
-                        printf "\r  Progress: %s [PROC] (processing)                " "$human_size"
-                    fi
-                fi
+                echo "[$(date '+%H:%M:%S')] ${progress_prefix}Failed: $final_size ✗" >> "$progress_log"
             fi
         else
-            # File doesn't exist yet
-            local dots=$((update_count % 3 + 1))
-            local dot_string=""
-            for ((i=1; i<=dots; i++)); do dot_string+="."; done
-            if [[ "$USE_COLORS" == "true" ]]; then
-                printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} Waiting for file%s " "$dot_string"
-            else
-                printf "\r  Progress: Waiting for file%s                      " "$dot_string"
-            fi
+            echo "[$(date '+%H:%M:%S')] ${progress_prefix}Failed: No output file created ✗" >> "$progress_log"
         fi
         
-        ((update_count++))
-        sleep "$PROGRESS_UPDATE_INTERVAL"
-    done
-    
-    # Check if process completed successfully
-    wait "$pid"
-    process_exit_code=$?
-    
-    # Final status update
-    if [[ -f "$file" ]]; then
-        local final_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "unknown")
-        if [[ $process_exit_code -eq 0 ]]; then
-            if [[ "$USE_COLORS" == "true" ]]; then
-                printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${GREEN}✓ Complete${NC}\n" "$final_size"
-            else
-                printf "\r  Progress: %s [DONE] Complete                      \n" "$final_size"
-            fi
-        else
-            if [[ "$USE_COLORS" == "true" ]]; then
-                printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${RED}%s${NC} ${RED}✗ Failed${NC}\n" "$final_size"
-            else
-                printf "\r  Progress: %s [FAIL] Failed                        \n" "$final_size"
-            fi
+        # Copy log to main job log if available
+        if [[ -n "${JOB_LOG:-}" ]]; then
+            cat "$progress_log" >> "$JOB_LOG" 2>/dev/null || true
         fi
+        
+        # Clean up progress log
+        rm -f "$progress_log" 2>/dev/null || true
+        
     else
+        # Sequential processing - use original interactive progress display
+        echo -e "  ${progress_prefix}${BLUE}${GEAR_SYMBOL}${NC} Monitoring progress for: ${CYAN}$description${NC}"
+        
+        local last_size=0
+        local stall_count=0
+        local process_exit_code=0
+        local update_count=0
+        
+        # Print initial progress line
         if [[ "$USE_COLORS" == "true" ]]; then
-            printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${RED}✗ No output file created${NC}\n"
+            printf "  ${BLUE}Progress:${NC} Waiting for file... "
         else
-            printf "\r  Progress: [FAIL] No output file created            \n"
+            printf "  Progress: Waiting for file...                        "
+        fi
+        
+        while kill -0 "$pid" 2>/dev/null; do
+            if [[ -f "$file" ]]; then
+                local current_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo "0")
+                local human_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0")
+                
+                if [[ "$current_size" -gt "$last_size" ]]; then
+                    # Clear line and update with growing progress
+                    if [[ "$USE_COLORS" == "true" ]]; then
+                        printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${GREEN}✓${NC} (growing)" "$human_size"
+                    else
+                        printf "\r  Progress: %s [OK] (growing)                    " "$human_size"
+                    fi
+                    last_size="$current_size"
+                    stall_count=0
+                else
+                    ((stall_count++))
+                    local stall_seconds=$((stall_count * PROGRESS_UPDATE_INTERVAL))
+                    if [[ "$stall_count" -gt $((60 / PROGRESS_UPDATE_INTERVAL)) ]]; then  # 60 seconds of no growth
+                        if [[ "$USE_COLORS" == "true" ]]; then
+                            printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${YELLOW}%s${NC} ${YELLOW}⚠${NC} (stalled ${stall_seconds}s)" "$human_size"
+                        else
+                            printf "\r  Progress: %s [WARN] (stalled %ds)               " "$human_size" "$stall_seconds"
+                        fi
+                    elif [[ "$stall_count" -gt $((30 / PROGRESS_UPDATE_INTERVAL)) ]]; then  # 30 seconds of no growth
+                        if [[ "$USE_COLORS" == "true" ]]; then
+                            printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${YELLOW}%s${NC} ${YELLOW}●${NC} (no growth ${stall_seconds}s)" "$human_size"
+                        else
+                            printf "\r  Progress: %s [SLOW] (no growth %ds)             " "$human_size" "$stall_seconds"
+                        fi
+                    else
+                        if [[ "$USE_COLORS" == "true" ]]; then
+                            printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${BLUE}●${NC} (processing)" "$human_size"
+                        else
+                            printf "\r  Progress: %s [PROC] (processing)                " "$human_size"
+                        fi
+                    fi
+                fi
+            else
+                # File doesn't exist yet
+                local dots=$((update_count % 3 + 1))
+                local dot_string=""
+                for ((i=1; i<=dots; i++)); do dot_string+="."; done
+                if [[ "$USE_COLORS" == "true" ]]; then
+                    printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} Waiting for file%s " "$dot_string"
+                else
+                    printf "\r  Progress: Waiting for file%s                      " "$dot_string"
+                fi
+            fi
+            
+            ((update_count++))
+            sleep "$PROGRESS_UPDATE_INTERVAL"
+        done
+        
+        # Check if process completed successfully
+        wait "$pid"
+        process_exit_code=$?
+        
+        # Final status update
+        if [[ -f "$file" ]]; then
+            local final_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "unknown")
+            if [[ $process_exit_code -eq 0 ]]; then
+                if [[ "$USE_COLORS" == "true" ]]; then
+                    printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${GREEN}%s${NC} ${GREEN}✓ Complete${NC}\n" "$final_size"
+                else
+                    printf "\r  Progress: %s [DONE] Complete                      \n" "$final_size"
+                fi
+            else
+                if [[ "$USE_COLORS" == "true" ]]; then
+                    printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${RED}%s${NC} ${RED}✗ Failed${NC}\n" "$final_size"
+                else
+                    printf "\r  Progress: %s [FAIL] Failed                        \n" "$final_size"
+                fi
+            fi
+        else
+            if [[ "$USE_COLORS" == "true" ]]; then
+                printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${RED}✗ No output file created${NC}\n"
+            else
+                printf "\r  Progress: [FAIL] No output file created            \n"
+            fi
         fi
     fi
     
@@ -974,6 +1050,7 @@ process_srr_parallel() {
     # Set up job-specific logs
     local job_error_log="$TMPDIR/job_${job_id}_error.log"
     local job_success_log="$TMPDIR/job_${job_id}_success.log"
+    export JOB_LOG="$job_success_log"  # For monitor_progress to use
     
     echo "[JOB $job_id] Processing $srr ($srr_type) at $(date)" | tee -a "$job_error_log"
     
@@ -1029,6 +1106,80 @@ export -f monitor_progress
 export -f atomic_increment
 export -f atomic_append
 
+# Function to display parallel job progress summary
+show_parallel_progress() {
+    local job_type="$1"  # "aligned" or "nonaligned"
+    local total_jobs="$2"
+    local background_pid="$3"
+    
+    local progress_header="${CYAN}Parallel ${job_type} SRR Processing Progress${NC}"
+    local start_time=$(date +%s)
+    
+    echo -e "\n${progress_header}"
+    echo -e "${GRAY}$(printf '%.60s' "$(printf '%*s' 60 '' | tr ' ' '-')")${NC}"
+    
+    # Monitor parallel execution
+    local last_completed=0
+    local dots_count=0
+    
+    while kill -0 "$background_pid" 2>/dev/null; do
+        local completed=$(find "$TMPDIR" -name "job_*_success.log" -type f 2>/dev/null | wc -l)
+        local failed=$(find "$TMPDIR" -name "job_*_error.log" -type f -exec grep -l "FAILED:" {} \; 2>/dev/null | wc -l)
+        local active=$((total_jobs - completed - failed))
+        
+        local elapsed=$(($(date +%s) - start_time))
+        local mins=$((elapsed / 60))
+        local secs=$((elapsed % 60))
+        
+        # Update progress display every few seconds
+        dots_count=$(((dots_count + 1) % 4))
+        local dots=$(printf "%.*s" $dots_count "...")
+        
+        if [[ "$USE_COLORS" == "true" ]]; then
+            printf "\r${CLEAR_LINE}${BLUE}Status:${NC} ${GREEN}✓ $completed${NC} | ${RED}✗ $failed${NC} | ${YELLOW}⟳ $active${NC} active | ${GRAY}Time: ${mins}m ${secs}s${NC} $dots"
+        else
+            printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s $dots"
+        fi
+        
+        # Show recent activity from job logs
+        if [[ $completed -gt $last_completed ]]; then
+            printf "\n"
+            local recent_logs=$(find "$TMPDIR" -name "job_*_success.log" -type f -newer "$TMPDIR/.progress_marker" 2>/dev/null || find "$TMPDIR" -name "job_*_success.log" -type f -mmin -1 2>/dev/null | head -3)
+            if [[ -n "$recent_logs" ]]; then
+                echo "$recent_logs" | while read -r log_file; do
+                    if [[ -f "$log_file" ]]; then
+                        local job_info=$(grep "SUCCESS:" "$log_file" 2>/dev/null | tail -1)
+                        if [[ -n "$job_info" ]]; then
+                            echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} $job_info"
+                        fi
+                    fi
+                done
+            fi
+            last_completed=$completed
+        fi
+        
+        sleep 3
+    done
+    
+    # Final status
+    local final_completed=$(find "$TMPDIR" -name "job_*_success.log" -type f 2>/dev/null | wc -l)
+    local final_failed=$(find "$TMPDIR" -name "job_*_error.log" -type f -exec grep -l "FAILED:" {} \; 2>/dev/null | wc -l)
+    local final_elapsed=$(($(date +%s) - start_time))
+    local final_mins=$((final_elapsed / 60))
+    local final_secs=$((final_elapsed % 60))
+    
+    printf "\r${CLEAR_LINE}"
+    echo -e "${BOLD}Final Results:${NC} ${GREEN}✓ $final_completed${NC} completed, ${RED}✗ $final_failed${NC} failed"
+    echo -e "${GRAY}Total time: ${final_mins}m ${final_secs}s${NC}"
+    echo ""
+    
+    # Update progress marker for next time
+    touch "$TMPDIR/.progress_marker" 2>/dev/null || true
+}
+
+# Export the function after it's defined
+export -f show_parallel_progress
+
 # Export environment variables for parallel processing
 export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP
 export USE_COLORS PROGRESS_UPDATE_INTERVAL USE_UNICODE
@@ -1037,6 +1188,12 @@ export BRIGHT_RED BRIGHT_GREEN BRIGHT_YELLOW BRIGHT_BLUE BRIGHT_PURPLE BRIGHT_CY
 export BG_RED BG_GREEN BG_YELLOW BG_BLUE BOLD DIM UNDERLINE BLINK REVERSE CLEAR_LINE
 export SUCCESS_SYMBOL ERROR_SYMBOL WARNING_SYMBOL INFO_SYMBOL PROCESSING_SYMBOL
 export ARROW_SYMBOL CHECK_SYMBOL CROSS_SYMBOL PROGRESS_SYMBOL GEAR_SYMBOL
+
+# Export TOOLS_AVAILABLE associative array for parallel processing
+# Since associative arrays can't be directly exported, we export each key-value pair
+for tool in "${!TOOLS_AVAILABLE[@]}"; do
+    export "TOOL_${tool//-/_}_AVAILABLE=${TOOLS_AVAILABLE[$tool]}"
+done
 
 # PHASE 1: Scan all SRRs and separate them into aligned/non-aligned lists
 print_header "PHASE 1: SCANNING SRRs FOR ALIGNMENT DATA"
@@ -1089,13 +1246,24 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
             echo "${ALIGNED_SRRS[$i]} aligned $((i+1))" >> "$aligned_job_file"
         done
         
-        # Run parallel processing
+        # Run parallel processing with enhanced progress monitoring
         echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting parallel processing of aligned SRRs..."
         
-        if parallel --bar --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$aligned_job_file"; then
-            echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of aligned SRRs completed"
+        # Start parallel processing in background
+        parallel --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$aligned_job_file" &
+        parallel_pid=$!
+        
+        # Show enhanced progress monitoring
+        show_parallel_progress "aligned" "${#ALIGNED_SRRS[@]}" "$parallel_pid"
+        
+        # Wait for completion and check result
+        wait "$parallel_pid"
+        parallel_exit_code=$?
+        
+        if [[ $parallel_exit_code -eq 0 ]]; then
+            echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of aligned SRRs completed successfully"
         else
-            echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some aligned SRRs failed during parallel processing"
+            echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some aligned SRRs failed during parallel processing (exit code: $parallel_exit_code)"
         fi
         
         # Read back counters
@@ -1157,13 +1325,24 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
                 echo "${NONALIGNED_SRRS[$i]} nonaligned $((i+1))" >> "$nonaligned_job_file"
             done
             
-            # Run parallel processing
+            # Run parallel processing with enhanced progress monitoring
             echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting parallel processing of non-aligned SRRs..."
             
-            if parallel --bar --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$nonaligned_job_file"; then
-                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of non-aligned SRRs completed"
+            # Start parallel processing in background
+            parallel --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$nonaligned_job_file" &
+            parallel_pid=$!
+            
+            # Show enhanced progress monitoring
+            show_parallel_progress "non-aligned" "${#NONALIGNED_SRRS[@]}" "$parallel_pid"
+            
+            # Wait for completion and check result
+            wait "$parallel_pid"
+            parallel_exit_code=$?
+            
+            if [[ $parallel_exit_code -eq 0 ]]; then
+                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of non-aligned SRRs completed successfully"
             else
-                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some non-aligned SRRs failed during parallel processing"
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some non-aligned SRRs failed during parallel processing (exit code: $parallel_exit_code)"
             fi
             
             # Read back counters (add to existing totals)

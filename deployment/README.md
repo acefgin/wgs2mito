@@ -84,8 +84,8 @@ cd deployment/scripts
 
 ### Build and Test Container
 ```bash
-cd deployment/docker
-docker build -t mito-pipeline-aws .
+cd deployment/
+docker build -t mito-pipeline-aws -f docker/Dockerfile .
 docker run --rm mito-pipeline-aws benchmark
 ```
 

@@ -7,7 +7,7 @@
 # Run with: docker run --rm -v $(pwd)/data:/data mito-pipeline-aws
 
 # Stage 1: Build environment with all tools
-FROM mambaorg/micromamba:1.5.6 AS builder
+FROM ghcr.io/mamba-org/micromamba:latest AS builder
 
 USER root
 
@@ -46,7 +46,7 @@ RUN eval "$(micromamba shell hook --shell bash)" && \
     aws --version 2>/dev/null || echo "aws cli installed"
 
 # Stage 2: Production image
-FROM mambaorg/micromamba:1.5.6
+FROM ghcr.io/mamba-org/micromamba:latest
 
 # Metadata
 LABEL maintainer="Bioinformatics Team"
