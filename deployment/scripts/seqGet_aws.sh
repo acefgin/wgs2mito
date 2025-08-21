@@ -26,6 +26,11 @@ REF="/pipeline/reference/reference_mt.fasta"
 ERROR_LOG="$OUTDIR/processing_errors.log"
 SUCCESS_LOG="$OUTDIR/processing_success.log"
 
+# Parallel processing configuration
+PARALLEL_JOBS="${PARALLEL_JOBS:-$(nproc)}"
+THREADS_PER_JOB="${THREADS_PER_JOB:-2}"
+ENABLE_PARALLEL="${ENABLE_PARALLEL:-true}"
+
 # Storage configuration - use mounted storage for temporary files
 if [[ -d "/mnt/data1" ]]; then
     export TMPDIR="/mnt/data1/tmp"
@@ -69,6 +74,11 @@ declare -a FAILED_SRRS=()
 declare -a SUCCESSFUL_SRRS=()
 declare -a ALIGNED_SRRS=()
 declare -a NONALIGNED_SRRS=()
+
+# Thread-safe counter management for parallel processing
+declare -i ATOMIC_SUCCESS=0
+declare -i ATOMIC_FAILED=0
+declare -i ATOMIC_PROCESSED=0
 
 # Color and formatting functions (define early so they can be used throughout)
 setup_colors() {
@@ -355,6 +365,23 @@ echo "  - AWS S3 optimization from: https://registry.opendata.aws/ncbi-sra/" >> 
 # Check tool availability first
 check_tool_availability
 
+# Parallel processing functions
+check_parallel_availability() {
+    if [[ "$ENABLE_PARALLEL" == "true" ]] && command -v parallel >/dev/null 2>&1; then
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} GNU parallel available - parallel processing enabled"
+        echo -e "  ${CYAN}Parallel jobs:${NC} ${BOLD}$PARALLEL_JOBS${NC}"
+        echo -e "  ${CYAN}Threads per job:${NC} ${BOLD}$THREADS_PER_JOB${NC}"
+        return 0
+    else
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} GNU parallel not available or disabled - using sequential processing"
+        ENABLE_PARALLEL=false
+        return 1
+    fi
+}
+
+# Check parallel processing availability
+check_parallel_availability
+
 cleanup_failed_srr() {
     local srr="$1"
     echo "  Cleaning up partial files for $srr..."
@@ -534,11 +561,17 @@ extract_mito_with_fastq() {
         # Create a dummy BAM file for compatibility with downstream processing
         # We'll create an unaligned BAM file with the sequence names
         echo "  Creating dummy BAM file for pipeline compatibility..."
-        samtools view -H "$REF" > "$OUTDIR/bam/${srr}_header.sam" 2>/dev/null || {
-            # Create minimal SAM header if reference header fails
+        if [[ -f "$REF" ]]; then
+            samtools view -H "$REF" > "$OUTDIR/bam/${srr}_header.sam" 2>/dev/null || {
+                # Create minimal SAM header if reference header fails
+                echo -e "@HD\tVN:1.6\tSO:unsorted" > "$OUTDIR/bam/${srr}_header.sam"
+                echo -e "@SQ\tSN:chrM\tLN:16299" >> "$OUTDIR/bam/${srr}_header.sam"
+            }
+        else
+            # Create minimal SAM header when reference is not available
             echo -e "@HD\tVN:1.6\tSO:unsorted" > "$OUTDIR/bam/${srr}_header.sam"
             echo -e "@SQ\tSN:chrM\tLN:16299" >> "$OUTDIR/bam/${srr}_header.sam"
-        }
+        fi
         
         # Convert FASTA sequences to unaligned SAM records, then to BAM
         awk '/>/{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"; name=substr($0,2); seq=""} !/^>/{seq=seq$0} END{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"}' "$mito_fasta" | \
@@ -570,21 +603,23 @@ safe_execute() {
     fi
 }
 
-# Index reference once (with error handling)
-if ! safe_execute "Indexing reference genome" samtools faidx "$REF"; then
-    echo "FATAL: Could not index reference genome. Exiting."
-    exit 1
-fi
-
-# Create a copy of reference with chrM name for alignment compatibility
-if ! sed 's/>NC_005089.1/>chrM/' "$REF" > "$OUTDIR/reference_chrM.fasta"; then
-    echo "FATAL: Could not create chrM reference. Exiting."
-    exit 1
-fi
-
-if ! safe_execute "Indexing chrM reference" samtools faidx "$OUTDIR/reference_chrM.fasta"; then
-    echo "FATAL: Could not index chrM reference. Exiting."
-    exit 1
+# Index reference once (with error handling) - only if reference file exists
+if [[ -f "$REF" ]]; then
+    if ! safe_execute "Indexing reference genome" samtools faidx "$REF"; then
+        echo "WARNING: Could not index reference genome, but continuing in alignment-free mode"
+    else
+        # Create a copy of reference with chrM name for alignment compatibility
+        if ! sed 's/>NC_005089.1/>chrM/' "$REF" > "$OUTDIR/reference_chrM.fasta"; then
+            echo "WARNING: Could not create chrM reference, but continuing in alignment-free mode"
+        else
+            if ! safe_execute "Indexing chrM reference" samtools faidx "$OUTDIR/reference_chrM.fasta"; then
+                echo "WARNING: Could not index chrM reference, but continuing in alignment-free mode"
+            fi
+        fi
+    fi
+else
+    echo "WARNING: Reference file not found at $REF - continuing in alignment-free mode without reference indexing"
+    echo "Alignment-free mode: Skipping reference indexing (file not available)"
 fi
 
 # Note: Skipping BWA/minimap2 index creation since we're not doing alignment
@@ -881,6 +916,128 @@ monitor_progress() {
     return $process_exit_code
 }
 
+# Thread-safe counter increment function
+atomic_increment() {
+    local counter_name="$1"
+    local increment="${2:-1}"
+    
+    # Use file-based locking for thread safety
+    local lock_file="$TMPDIR/.${counter_name}_lock"
+    local counter_file="$TMPDIR/.${counter_name}_counter"
+    
+    # Create lock file and wait if locked
+    while ! (set -C; echo $$ > "$lock_file") 2>/dev/null; do
+        sleep 0.1
+    done
+    
+    # Read current value, increment, and write back
+    local current_value=$(cat "$counter_file" 2>/dev/null || echo "0")
+    local new_value=$((current_value + increment))
+    echo "$new_value" > "$counter_file"
+    
+    # Release lock
+    rm -f "$lock_file"
+    
+    echo "$new_value"
+}
+
+# Thread-safe array append function
+atomic_append() {
+    local array_name="$1"
+    local value="$2"
+    local array_file="$TMPDIR/.${array_name}_array"
+    
+    # Use file-based locking
+    local lock_file="$TMPDIR/.${array_name}_lock"
+    
+    while ! (set -C; echo $$ > "$lock_file") 2>/dev/null; do
+        sleep 0.1
+    done
+    
+    echo "$value" >> "$array_file"
+    rm -f "$lock_file"
+}
+
+# Function to process a single SRR in parallel context
+process_srr_parallel() {
+    local srr="$1"
+    local srr_type="$2"  # "aligned" or "nonaligned"
+    local job_id="$3"
+    
+    # Set up job-specific environment
+    local job_tmpdir="$TMPDIR/job_${job_id}"
+    export TMPDIR="$job_tmpdir"
+    export TMP="$job_tmpdir"
+    export TEMP="$job_tmpdir"
+    mkdir -p "$job_tmpdir"
+    
+    # Set up job-specific logs
+    local job_error_log="$TMPDIR/job_${job_id}_error.log"
+    local job_success_log="$TMPDIR/job_${job_id}_success.log"
+    
+    echo "[JOB $job_id] Processing $srr ($srr_type) at $(date)" | tee -a "$job_error_log"
+    
+    local success=false
+    local read_count=0
+    
+    # Process based on type
+    if [[ "$srr_type" == "aligned" ]]; then
+        if process_aligned_srr "$srr" "$job_id"; then
+            success=true
+            read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
+        fi
+    else
+        if process_nonaligned_srr "$srr" "$job_id"; then
+            success=true
+            read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
+        fi
+    fi
+    
+    # Update counters atomically
+    if [[ "$success" == true ]]; then
+        atomic_increment "successful" 1
+        atomic_append "successful_srrs" "$srr"
+        echo "[JOB $job_id] SUCCESS: $srr completed with $read_count reads" | tee -a "$job_success_log"
+    else
+        atomic_increment "failed" 1
+        atomic_append "failed_srrs" "$srr"
+        echo "[JOB $job_id] FAILED: $srr" | tee -a "$job_error_log"
+    fi
+    
+    atomic_increment "processed" 1
+    
+    # Clean up job-specific temp directory
+    rm -rf "$job_tmpdir"
+    
+    return $([[ "$success" == true ]] && echo 0 || echo 1)
+}
+
+# Export functions for parallel processing
+export -f process_srr_parallel
+export -f process_aligned_srr
+export -f process_nonaligned_srr
+export -f extract_mito_with_sam_dump
+export -f extract_mito_with_fastq
+export -f process_bam_to_consensus
+export -f cleanup_failed_srr
+export -f safe_execute
+export -f log_error
+export -f log_success
+export -f log_info
+export -f log_warning
+export -f monitor_progress
+export -f atomic_increment
+export -f atomic_append
+
+# Export environment variables for parallel processing
+export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP
+export USE_COLORS PROGRESS_UPDATE_INTERVAL USE_UNICODE
+export RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC
+export BRIGHT_RED BRIGHT_GREEN BRIGHT_YELLOW BRIGHT_BLUE BRIGHT_PURPLE BRIGHT_CYAN
+export BG_RED BG_GREEN BG_YELLOW BG_BLUE BOLD DIM UNDERLINE BLINK REVERSE CLEAR_LINE
+export SUCCESS_SYMBOL ERROR_SYMBOL WARNING_SYMBOL INFO_SYMBOL PROCESSING_SYMBOL
+export ARROW_SYMBOL CHECK_SYMBOL CROSS_SYMBOL PROGRESS_SYMBOL GEAR_SYMBOL
+
 # PHASE 1: Scan all SRRs and separate them into aligned/non-aligned lists
 print_header "PHASE 1: SCANNING SRRs FOR ALIGNMENT DATA"
 
@@ -921,18 +1078,58 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
     echo -e "Processing ${BRIGHT_BLUE}${#ALIGNED_SRRS[@]}${NC} SRRs with alignment data first..."
     echo ""
     
-    aligned_index=0
-    for SRR in "${ALIGNED_SRRS[@]}"; do
-        ((TOTAL_PROCESSED++))
-        ((aligned_index++))
+    if [[ "$ENABLE_PARALLEL" == "true" ]]; then
+        echo -e "${CYAN}${GEAR_SYMBOL}${NC} Using parallel processing with ${BOLD}$PARALLEL_JOBS${NC} jobs..."
         
-        echo -e "\n${BG_BLUE}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(aligned ${aligned_index}/${#ALIGNED_SRRS[@]}, total ${TOTAL_PROCESSED})${NC}"
+        # Create job input file for parallel processing
+        aligned_job_file="$TMPDIR/aligned_jobs.txt"
+        rm -f "$aligned_job_file"
         
-        process_aligned_srr "$SRR" "$aligned_index"
+        for ((i=0; i<${#ALIGNED_SRRS[@]}; i++)); do
+            echo "${ALIGNED_SRRS[$i]} aligned $((i+1))" >> "$aligned_job_file"
+        done
         
-        echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
-        echo ""
-    done
+        # Run parallel processing
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting parallel processing of aligned SRRs..."
+        
+        if parallel --bar --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$aligned_job_file"; then
+            echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of aligned SRRs completed"
+        else
+            echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some aligned SRRs failed during parallel processing"
+        fi
+        
+        # Read back counters
+        SUCCESSFUL=$(cat "$TMPDIR/.successful_counter" 2>/dev/null || echo "0")
+        FAILED=$(cat "$TMPDIR/.failed_counter" 2>/dev/null || echo "0")
+        TOTAL_PROCESSED=$(cat "$TMPDIR/.processed_counter" 2>/dev/null || echo "0")
+        
+        # Read back arrays
+        if [[ -f "$TMPDIR/.successful_srrs_array" ]]; then
+            mapfile -t SUCCESSFUL_SRRS < "$TMPDIR/.successful_srrs_array"
+        fi
+        if [[ -f "$TMPDIR/.failed_srrs_array" ]]; then
+            mapfile -t FAILED_SRRS < "$TMPDIR/.failed_srrs_array"
+        fi
+        
+        # Clean up temporary files
+        rm -f "$aligned_job_file" "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter"
+        rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array"
+        
+    else
+        # Sequential processing fallback
+        aligned_index=0
+        for SRR in "${ALIGNED_SRRS[@]}"; do
+            ((TOTAL_PROCESSED++))
+            ((aligned_index++))
+            
+            echo -e "\n${BG_BLUE}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(aligned ${aligned_index}/${#ALIGNED_SRRS[@]}, total ${TOTAL_PROCESSED})${NC}"
+            
+            process_aligned_srr "$SRR" "$aligned_index"
+            
+            echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
+            echo ""
+        done
+    fi
     
     print_section "ALIGNED SRRs PROCESSING COMPLETE"
     echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Processed ${BRIGHT_BLUE}${#ALIGNED_SRRS[@]}${NC} SRRs with alignment data"
@@ -949,18 +1146,64 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
         echo -e "${YELLOW}${WARNING_SYMBOL}${NC} These will use fasterq-dump which may be slower."
         echo ""
         
-        nonaligned_processed=0
-        for SRR in "${NONALIGNED_SRRS[@]}"; do
-            ((TOTAL_PROCESSED++))
-            ((nonaligned_processed++))
+        if [[ "$ENABLE_PARALLEL" == "true" ]]; then
+            echo -e "${CYAN}${GEAR_SYMBOL}${NC} Using parallel processing with ${BOLD}$PARALLEL_JOBS${NC} jobs..."
             
-            echo -e "\n${BG_YELLOW}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(non-aligned ${nonaligned_processed}/${#NONALIGNED_SRRS[@]}, total ${TOTAL_PROCESSED})${NC}"
+            # Create job input file for parallel processing
+            nonaligned_job_file="$TMPDIR/nonaligned_jobs.txt"
+            rm -f "$nonaligned_job_file"
             
-            process_nonaligned_srr "$SRR" "$nonaligned_processed"
+            for ((i=0; i<${#NONALIGNED_SRRS[@]}; i++)); do
+                echo "${NONALIGNED_SRRS[$i]} nonaligned $((i+1))" >> "$nonaligned_job_file"
+            done
             
-            echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
-            echo ""
-        done
+            # Run parallel processing
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting parallel processing of non-aligned SRRs..."
+            
+            if parallel --bar --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$nonaligned_job_file"; then
+                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parallel processing of non-aligned SRRs completed"
+            else
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some non-aligned SRRs failed during parallel processing"
+            fi
+            
+            # Read back counters (add to existing totals)
+            new_successful=$(cat "$TMPDIR/.successful_counter" 2>/dev/null || echo "0")
+            new_failed=$(cat "$TMPDIR/.failed_counter" 2>/dev/null || echo "0")
+            new_processed=$(cat "$TMPDIR/.processed_counter" 2>/dev/null || echo "0")
+            
+            SUCCESSFUL=$((SUCCESSFUL + new_successful))
+            FAILED=$((FAILED + new_failed))
+            TOTAL_PROCESSED=$((TOTAL_PROCESSED + new_processed))
+            
+            # Read back arrays (append to existing)
+            if [[ -f "$TMPDIR/.successful_srrs_array" ]]; then
+                mapfile -t new_successful_srrs < "$TMPDIR/.successful_srrs_array"
+                SUCCESSFUL_SRRS+=("${new_successful_srrs[@]}")
+            fi
+            if [[ -f "$TMPDIR/.failed_srrs_array" ]]; then
+                mapfile -t new_failed_srrs < "$TMPDIR/.failed_srrs_array"
+                FAILED_SRRS+=("${new_failed_srrs[@]}")
+            fi
+            
+            # Clean up temporary files
+            rm -f "$nonaligned_job_file" "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter"
+            rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array"
+            
+        else
+            # Sequential processing fallback
+            nonaligned_processed=0
+            for SRR in "${NONALIGNED_SRRS[@]}"; do
+                ((TOTAL_PROCESSED++))
+                ((nonaligned_processed++))
+                
+                echo -e "\n${BG_YELLOW}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(non-aligned ${nonaligned_processed}/${#NONALIGNED_SRRS[@]}, total ${TOTAL_PROCESSED})${NC}"
+                
+                process_nonaligned_srr "$SRR" "$nonaligned_processed"
+                
+                echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED}/$((${#ALIGNED_SRRS[@]} + ${#NONALIGNED_SRRS[@]})) processed - ${SUCCESSFUL} successful, ${FAILED} failed"
+                echo ""
+            done
+        fi
     else
         echo ""
         echo "User chose not to process non-aligned SRRs."
