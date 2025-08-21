@@ -26,6 +26,27 @@ REF="/pipeline/reference/reference_mt.fasta"
 ERROR_LOG="$OUTDIR/processing_errors.log"
 SUCCESS_LOG="$OUTDIR/processing_success.log"
 
+# Storage configuration - use mounted storage for temporary files
+if [[ -d "/mnt/data1" ]]; then
+    export TMPDIR="/mnt/data1/tmp"
+    export TMP="/mnt/data1/tmp"
+    export TEMP="/mnt/data1/tmp"
+    # Create temp directory if it doesn't exist
+    mkdir -p "$TMPDIR"
+    echo "Using large storage for temporary files: $TMPDIR"
+elif [[ -d "/pipeline/results" ]]; then
+    export TMPDIR="/pipeline/results/temp"
+    export TMP="/pipeline/results/temp"
+    export TEMP="/pipeline/results/temp"
+    mkdir -p "$TMPDIR"
+    echo "Using pipeline results for temporary files: $TMPDIR"
+else
+    export TMPDIR="/tmp"
+    export TMP="/tmp"
+    export TEMP="/tmp"
+    echo "Warning: Using default /tmp for temporary files"
+fi
+
 # Pipeline configuration
 DEFAULT_SRR_LIST="../data/srr_list.txt"
 THREADS=4  # Number of threads for alignment
@@ -164,16 +185,20 @@ export SRA_DISABLE_CACHE=1
 export NCBI_SETTINGS=""
 export VDB_CONFIG_NO_USER_SETTINGS=1
 
-# Method 2: Configure vdb-config to use /tmp for any temporary files (auto-cleanup)
+# Method 2: Configure vdb-config to use large storage for any temporary files
 if command -v vdb-config >/dev/null 2>&1; then
-    echo -e "  ${PROCESSING_SYMBOL} Configuring vdb-config to use temporary directory only..."
-    # Set cache to /tmp which gets cleaned up automatically
-    vdb-config --set /repository/user/main/public/root="/tmp/sra-cache-$$" >/dev/null 2>&1 || true
+    echo -e "  ${PROCESSING_SYMBOL} Configuring vdb-config to use large storage temporary directory..."
+    # Set cache to use our configured TMPDIR (which points to large storage)
+    SRA_CACHE_DIR="${TMPDIR}/sra-cache-$$"
+    mkdir -p "$SRA_CACHE_DIR"
+    vdb-config --set /repository/user/main/public/root="$SRA_CACHE_DIR" >/dev/null 2>&1 || true
     # Disable repository entirely if possible
     vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
-    echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache configured to use temporary directory: ${CYAN}/tmp/sra-cache-$$${NC}"
+    echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache configured to use large storage: ${CYAN}$SRA_CACHE_DIR${NC}"
 else
     echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} vdb-config not available, relying on environment variables"
+    SRA_CACHE_DIR="${TMPDIR}/sra-cache-$$"
+    mkdir -p "$SRA_CACHE_DIR"
 fi
 
 # Method 3: Ensure streaming-only operations
@@ -182,8 +207,9 @@ echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Configured for streaming-only operatio
 # Add cleanup function for any temporary cache that might be created
 cleanup_sra_cache() {
     echo "  Cleaning up any temporary SRA cache files..."
-    # Remove the temporary cache directory we set
-    rm -rf "/tmp/sra-cache-$$" 2>/dev/null || true
+    # Remove the temporary cache directory we set (now on large storage)
+    rm -rf "${SRA_CACHE_DIR}" 2>/dev/null || true
+    rm -rf "${TMPDIR}/sra-cache-"* 2>/dev/null || true
     # Remove any other common SRA cache locations that might have been created
     rm -rf ~/.ncbi 2>/dev/null || true
     rm -rf ~/ncbi 2>/dev/null || true
@@ -337,7 +363,7 @@ cleanup_failed_srr() {
     rm -f "$OUTDIR/bam/${srr}_mito.bam.bai"
     rm -f "$OUTDIR/mito_fasta/${srr}_mito_sequences.fasta"
     # Clean up any SRA cache files that might have been created for this SRR
-    rm -f "/tmp/sra-cache-$$/${srr}"* 2>/dev/null || true
+    rm -f "${SRA_CACHE_DIR}/${srr}"* 2>/dev/null || true
     rm -rf "./sra/${srr}"* 2>/dev/null || true
 }
 
@@ -596,7 +622,7 @@ process_bam_to_consensus() {
     local SRR_SUCCESS=true
     
     # 2. Sort BAM file
-    if ! safe_execute "Sorting BAM file" samtools sort -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
+    if ! safe_execute "Sorting BAM file" samtools sort -T "$TMPDIR/${SRR}_sort_tmp" -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
         log_error "$SRR" "sort BAM" "Failed to sort BAM file"
         SRR_SUCCESS=false
     else

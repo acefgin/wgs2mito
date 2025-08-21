@@ -321,14 +321,23 @@ start_workers() {
         
         print_info "Starting $worker_name with $(basename "$chunk_file")..."
         
-        # Start container in background
+        # Start container in background with optimized storage settings
         local container_id=$(docker run -d --rm \
             --name "$worker_name" \
             -v "$WORK_DIR/data:/data:ro" \
             -v "$results_dir:/pipeline/results:rw" \
+            -v /mnt/data1:/mnt/data1:rw \
+            -v /tmp:/tmp:rw \
+            --tmpfs /tmp/sra-cache:rw,noexec,nosuid,size=100M \
             -e PARALLEL_JOBS=1 \
             -e THREADS_PER_JOB="$THREADS_PER_JOB" \
             -e WORKER_ID="$i" \
+            -e SRA_DISABLE_CACHE=1 \
+            -e VDB_CONFIG_NO_USER_SETTINGS=1 \
+            -e NCBI_SETTINGS="" \
+            -e TMPDIR="/mnt/data1/tmp" \
+            -e TMP="/mnt/data1/tmp" \
+            -e TEMP="/mnt/data1/tmp" \
             "$DOCKER_IMAGE" process "/data/chunks/$(basename "$chunk_file")")
         
         WORKER_NAMES+=("$worker_name")
@@ -340,58 +349,258 @@ start_workers() {
     print_success "All $NUM_WORKERS workers started successfully!"
 }
 
-# Function to monitor workers
+# Function to get current processing SRR from worker logs
+get_current_srr() {
+    local worker_name="$1"
+    local current_srr=""
+    
+    if docker ps --format "{{.Names}}" | grep -q "$worker_name"; then
+        # Look for the current SRR being processed
+        current_srr=$(docker logs "$worker_name" 2>/dev/null | grep -E "PROCESSING.*DRR|PROCESSING.*SRR" | tail -1 | sed -n 's/.*PROCESSING[[:space:]]*\([DS]RR[0-9]*\).*/\1/p')
+        
+        if [[ -z "$current_srr" ]]; then
+            # Fallback: look for any SRR mention in recent logs
+            current_srr=$(docker logs "$worker_name" 2>/dev/null | grep -oE '[DS]RR[0-9]+' | tail -1)
+        fi
+    fi
+    
+    echo "$current_srr"
+}
+
+# Function to get processing progress from worker logs
+get_worker_progress() {
+    local worker_name="$1"
+    local progress_info=""
+    local total_srrs=0
+    local completed_srrs=0
+    local current_step=""
+    
+    if docker ps --format "{{.Names}}" | grep -q "$worker_name"; then
+        # Get the chunk file info to determine total SRRs for this worker
+        local worker_num=$(echo "$worker_name" | sed 's/mito-worker-//')
+        local chunk_file="${CHUNK_FILES[$((worker_num-1))]}"
+        if [[ -f "$chunk_file" ]]; then
+            total_srrs=$(wc -l < "$chunk_file" 2>/dev/null || echo "0")
+        fi
+        
+        # Count completed SRRs by looking for SUCCESS messages
+        completed_srrs=$(docker logs "$worker_name" 2>/dev/null | grep -c "SUCCESS.*complete pipeline" || echo "0")
+        
+        # Get current processing step
+        current_step=$(docker logs "$worker_name" 2>/dev/null | grep -E "(Extracting mitochondrial|sam-dump|fasterq-dump|Sorting BAM|Converting BAM)" | tail -1 | sed 's/.*●[[:space:]]*//' | cut -c1-40)
+        
+        # Get any error count
+        local error_count=$(docker logs "$worker_name" 2>/dev/null | grep -c "ERROR\|FAILED" || echo "0")
+        
+        progress_info="${completed_srrs}/${total_srrs}"
+        if [[ -n "$current_step" ]]; then
+            progress_info="${progress_info} | ${current_step}"
+        fi
+        if [[ "$error_count" -gt 0 ]]; then
+            progress_info="${progress_info} | ${error_count} errors"
+        fi
+    fi
+    
+    echo "$progress_info"
+}
+
+# Function to get container resource usage
+get_container_stats() {
+    local worker_name="$1"
+    local cpu_usage=""
+    local mem_usage=""
+    
+    if docker ps --format "{{.Names}}" | grep -q "$worker_name"; then
+        # Get CPU and memory usage (requires docker stats, but we'll do it briefly)
+        local stats=$(timeout 2 docker stats "$worker_name" --no-stream --format "table {{.CPUPerc}}\t{{.MemUsage}}" 2>/dev/null | tail -1)
+        if [[ -n "$stats" ]]; then
+            cpu_usage=$(echo "$stats" | awk '{print $1}')
+            mem_usage=$(echo "$stats" | awk '{print $2}' | cut -d'/' -f1)
+        fi
+    fi
+    
+    if [[ -n "$cpu_usage" && -n "$mem_usage" ]]; then
+        echo "CPU: $cpu_usage | RAM: $mem_usage"
+    else
+        echo "Stats unavailable"
+    fi
+}
+
+# Enhanced function to monitor workers
 monitor_workers() {
-    print_section "📊 Monitoring Workers"
+    print_section "📊 Enhanced Worker Monitoring"
     
     echo -e "${BOLD}Press Ctrl+C to stop monitoring (workers will continue)${NC}"
+    echo -e "${DIM}Tip: Workers run independently - stopping monitoring won't stop processing${NC}"
     echo
     
-    trap 'echo -e "\n${YELLOW}Monitoring stopped. Workers are still running.${NC}"; return' INT
+    trap 'echo -e "\n${YELLOW}📱 Monitoring stopped. Workers continue running in background.${NC}"; echo -e "${CYAN}💡 To check status later, run: docker ps | grep mito-worker${NC}"; return' INT
+    
+    local start_time=$(date +%s)
+    local refresh_count=0
     
     while true; do
         clear
-        print_header "🔬 Mitochondrial Pipeline - Worker Status"
         
-        echo -e "${BOLD}File:${NC} $(basename "$SELECTED_SRR_LIST")"
-        echo -e "${BOLD}Workers:${NC} $NUM_WORKERS"
-        echo -e "${BOLD}Started:${NC} $(date)"
+        # Header with dynamic info
+        local current_time=$(date '+%H:%M:%S')
+        local elapsed_time=$(( $(date +%s) - start_time ))
+        local elapsed_formatted=$(printf "%02d:%02d:%02d" $((elapsed_time/3600)) $(((elapsed_time%3600)/60)) $((elapsed_time%60)))
+        
+        echo -e "═══════════════════════════════════════════════════════════════════════════"
+        echo -e "${CYAN}🧬 Mitochondrial Pipeline - Enhanced Worker Monitoring${NC}"
+        echo -e "═══════════════════════════════════════════════════════════════════════════"
+        echo -e "${BOLD}📄 File:${NC} $(basename "$SELECTED_SRR_LIST") ${BOLD}| 👥 Workers:${NC} $NUM_WORKERS ${BOLD}| ⏱️  Elapsed:${NC} $elapsed_formatted ${BOLD}| 🕐 Time:${NC} $current_time"
+        echo -e "${BOLD}💾 Results:${NC} $RESULTS_BASE_PATH"
         echo
         
         local all_completed=true
+        local running_count=0
+        local completed_count=0
+        local failed_count=0
+        local total_completed_srrs=0
+        local total_srrs_all_workers=0
         
-        for worker_name in "${WORKER_NAMES[@]}"; do
-            if docker ps --format "table {{.Names}}\t{{.Status}}" | grep -q "$worker_name"; then
-                local status="🔄 Running"
-                all_completed=false
-            elif docker ps -a --format "table {{.Names}}\t{{.Status}}" | grep -q "$worker_name.*Exited (0)"; then
-                local status="✅ Completed"
-            elif docker ps -a --format "table {{.Names}}\t{{.Status}}" | grep -q "$worker_name.*Exited"; then
-                local status="❌ Failed"
-            else
-                local status="❓ Unknown"
-                all_completed=false
+        # Calculate total SRRs across all workers
+        for chunk_file in "${CHUNK_FILES[@]}"; do
+            if [[ -f "$chunk_file" ]]; then
+                total_srrs_all_workers=$((total_srrs_all_workers + $(wc -l < "$chunk_file" 2>/dev/null || echo "0")))
             fi
-            
-            echo -e "${BOLD}$worker_name:${NC} $status"
-            
-            # Show last few log lines
-            if docker ps -a --format "{{.Names}}" | grep -q "$worker_name"; then
-                local last_log=$(docker logs "$worker_name" 2>/dev/null | grep -E "(PROCESSING|Progress:|SUCCESS|ERROR)" | tail -1 | cut -c1-80)
-                if [[ -n "$last_log" ]]; then
-                    echo -e "  ${DIM}Latest: $last_log${NC}"
-                fi
-            fi
-            echo
         done
         
+        echo -e "${BOLD}Worker Status Overview:${NC}"
+        echo -e "┌─────────────┬─────────────┬──────────────────┬─────────────────────────────────────┬─────────────────────┐"
+        echo -e "│ Worker      │ Status      │ Current SRR      │ Progress & Step                     │ Resources           │"
+        echo -e "├─────────────┼─────────────┼──────────────────┼─────────────────────────────────────┼─────────────────────┤"
+        
+        for worker_name in "${WORKER_NAMES[@]}"; do
+            local status_icon=""
+            local status_text=""
+            local status_color=""
+            
+            # Determine worker status
+            if docker ps --format "{{.Names}}" | grep -q "$worker_name"; then
+                status_icon="🔄"
+                status_text="Running"
+                status_color="${GREEN}"
+                all_completed=false
+                ((running_count++))
+            elif docker ps -a --format "table {{.Names}}\t{{.Status}}" | grep -q "$worker_name.*Exited (0)"; then
+                status_icon="✅"
+                status_text="Completed"
+                status_color="${BRIGHT_GREEN}"
+                ((completed_count++))
+            elif docker ps -a --format "table {{.Names}}\t{{.Status}}" | grep -q "$worker_name.*Exited"; then
+                status_icon="❌"
+                status_text="Failed"
+                status_color="${RED}"
+                ((failed_count++))
+            else
+                status_icon="❓"
+                status_text="Unknown"
+                status_color="${YELLOW}"
+                all_completed=false
+            fi
+            
+            # Get detailed info
+            local current_srr=$(get_current_srr "$worker_name")
+            local progress_info=$(get_worker_progress "$worker_name")
+            local resource_stats=$(get_container_stats "$worker_name")
+            
+            # Count completed SRRs for this worker
+            if docker ps -a --format "{{.Names}}" | grep -q "$worker_name"; then
+                local worker_completed=$(docker logs "$worker_name" 2>/dev/null | grep -c "SUCCESS.*complete pipeline" || echo "0")
+                total_completed_srrs=$((total_completed_srrs + worker_completed))
+            fi
+            
+            # Format display
+            local worker_display=$(printf "%-11s" "$worker_name")
+            local status_display=$(printf "${status_color}%s %-9s${NC}" "$status_icon" "$status_text")
+            local srr_display=$(printf "%-16s" "${current_srr:-"Waiting..."}")
+            local progress_display=$(printf "%-35s" "${progress_info:-"Initializing..."}")
+            local resource_display=$(printf "%-19s" "${resource_stats}")
+            
+            echo -e "│ $worker_display │ $status_display │ $srr_display │ $progress_display │ $resource_display │"
+        done
+        
+        echo -e "└─────────────┴─────────────┴──────────────────┴─────────────────────────────────────┴─────────────────────┘"
+        echo
+        
+        # Summary statistics
+        echo -e "${BOLD}📊 Overall Progress:${NC}"
+        local overall_progress_percent=0
+        if [[ $total_srrs_all_workers -gt 0 ]]; then
+            overall_progress_percent=$((total_completed_srrs * 100 / total_srrs_all_workers))
+        fi
+        
+        echo -e "   ${BOLD}🎯 SRRs Completed:${NC} ${BRIGHT_GREEN}$total_completed_srrs${NC}/${BRIGHT_BLUE}$total_srrs_all_workers${NC} (${BRIGHT_CYAN}${overall_progress_percent}%${NC})"
+        echo -e "   ${BOLD}👥 Workers:${NC} ${GREEN}$running_count running${NC} | ${BRIGHT_GREEN}$completed_count completed${NC} | ${RED}$failed_count failed${NC}"
+        
+        # Progress bar
+        local bar_width=50
+        local filled_width=$((overall_progress_percent * bar_width / 100))
+        local empty_width=$((bar_width - filled_width))
+        local progress_bar="["
+        for ((i=0; i<filled_width; i++)); do progress_bar+="█"; done
+        for ((i=0; i<empty_width; i++)); do progress_bar+="░"; done
+        progress_bar+="]"
+        
+        echo -e "   ${BOLD}Progress:${NC} ${CYAN}$progress_bar${NC} ${BRIGHT_CYAN}${overall_progress_percent}%${NC}"
+        
+        # Estimated completion time
+        if [[ $total_completed_srrs -gt 0 && $elapsed_time -gt 60 ]]; then
+            local elapsed_minutes=$((elapsed_time / 60))
+            if [[ $elapsed_minutes -gt 0 ]]; then
+                # Use bash arithmetic for rate calculation (fallback if bc not available)
+                local rate=$((total_completed_srrs * 100 / elapsed_minutes))
+                local rate_display=$(printf "%.1f" "$(echo "scale=1; $rate / 100" | bc -l 2>/dev/null || echo "$((rate / 100))")")
+                local remaining_srrs=$((total_srrs_all_workers - total_completed_srrs))
+                
+                if [[ $rate -gt 0 && $remaining_srrs -gt 0 ]]; then
+                    local eta_minutes=$((remaining_srrs * elapsed_minutes / total_completed_srrs))
+                    local eta_formatted=$(printf "%02d:%02d" $((eta_minutes/60)) $((eta_minutes%60)))
+                    echo -e "   ${BOLD}⏱️  Rate:${NC} ${CYAN}${rate_display} SRRs/min${NC} | ${BOLD}ETA:${NC} ${CYAN}~${eta_formatted}${NC}"
+                fi
+            fi
+        fi
+        
+        echo
+        
+        # Recent activity log
+        echo -e "${BOLD}📝 Recent Activity:${NC}"
+        echo -e "┌────────────────────────────────────────────────────────────────────────────────────┐"
+        
+        local activity_lines=0
+        for worker_name in "${WORKER_NAMES[@]}"; do
+            if docker ps --format "{{.Names}}" | grep -q "$worker_name" && [[ $activity_lines -lt 3 ]]; then
+                local recent_log=$(docker logs "$worker_name" 2>/dev/null | grep -E "(SUCCESS|PROCESSING|ERROR|Progress)" | tail -1)
+                if [[ -n "$recent_log" ]]; then
+                    local timestamp=$(echo "$recent_log" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' | head -1)
+                    local clean_log=$(echo "$recent_log" | sed 's/.*\]//' | sed 's/^[[:space:]]*//' | cut -c1-75)
+                    echo -e "│ ${DIM}${timestamp:-$(date '+%H:%M:%S')}${NC} ${worker_name}: ${clean_log}... │"
+                    ((activity_lines++))
+                fi
+            fi
+        done
+        
+        if [[ $activity_lines -eq 0 ]]; then
+            echo -e "│ ${DIM}No recent activity...${NC}                                                          │"
+        fi
+        
+        echo -e "└────────────────────────────────────────────────────────────────────────────────────┘"
+        
         if [[ "$all_completed" == true ]]; then
-            print_success "🎉 All workers completed!"
+            echo
+            print_success "🎉 All workers completed processing!"
+            echo -e "${BRIGHT_GREEN}🏁 Total processing time: $elapsed_formatted${NC}"
+            echo -e "${CYAN}📋 Check results summary below...${NC}"
             break
         fi
         
-        echo -e "${GRAY}Refreshing in 10 seconds...${NC}"
-        sleep 10
+        echo
+        echo -e "${GRAY}🔄 Auto-refreshing in 5 seconds... (refresh #$((++refresh_count)))${NC}"
+        echo -e "${DIM}Press Ctrl+C to stop monitoring${NC}"
+        sleep 5
     done
     
     trap - INT
@@ -460,6 +669,18 @@ cleanup_workers() {
     if [[ ! "$cleanup_chunks" =~ ^[Nn] ]]; then
         rm -rf "$WORK_DIR/data/chunks"
         print_success "Cleaned up chunk files"
+    fi
+    
+    # Offer storage optimization
+    echo
+    read -p "Run storage optimization to free up /dev/root space? [Y/n]: " run_optimization
+    if [[ ! "$run_optimization" =~ ^[Nn] ]]; then
+        if [[ -f "$WORK_DIR/scripts/optimize_storage.sh" ]]; then
+            print_info "Running storage optimization..."
+            "$WORK_DIR/scripts/optimize_storage.sh" <<< "7"
+        else
+            print_warning "Storage optimization script not found"
+        fi
     fi
 }
 

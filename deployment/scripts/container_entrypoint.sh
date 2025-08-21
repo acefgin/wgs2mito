@@ -63,6 +63,24 @@ init_container() {
     mkdir -p /pipeline/{results,logs,temp}
     mkdir -p /tmp/sra-cache
     
+    # Configure temporary directories to use mounted storage if available
+    if [[ -d "/mnt/data1" ]]; then
+        export TMPDIR="/mnt/data1/tmp"
+        export TMP="/mnt/data1/tmp" 
+        export TEMP="/mnt/data1/tmp"
+        mkdir -p "$TMPDIR"
+        echo "Container using large storage for temporary files: $TMPDIR"
+    elif [[ -n "$TMPDIR" ]] && [[ -d "$(dirname "$TMPDIR")" ]]; then
+        mkdir -p "$TMPDIR"
+        echo "Container using configured temporary directory: $TMPDIR"
+    else
+        export TMPDIR="/pipeline/results/temp"
+        export TMP="/pipeline/results/temp"
+        export TEMP="/pipeline/results/temp"
+        mkdir -p "$TMPDIR"
+        echo "Container using pipeline temp directory: $TMPDIR"
+    fi
+    
     # Configure resource allocation based on container limits
     configure_resources
     
@@ -143,9 +161,9 @@ configure_sra_tools() {
     export NCBI_SETTINGS=""
     export VDB_CONFIG_NO_USER_SETTINGS=1
     
-    # Set cache to temporary directory
+    # Set cache to configured temporary directory
     if command -v vdb-config >/dev/null 2>&1; then
-        vdb-config --set /repository/user/main/public/root="/tmp/sra-cache" >/dev/null 2>&1 || true
+        vdb-config --set /repository/user/main/public/root="$TMPDIR/sra-cache" >/dev/null 2>&1 || true
         vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
         echo -e "    ${GREEN}✓ SRA tools configured for container${NC}"
     else
