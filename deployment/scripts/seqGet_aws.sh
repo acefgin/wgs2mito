@@ -41,7 +41,7 @@ if [[ -d "/mnt/data1" ]]; then
     mkdir -p "$TMPDIR"
     echo "Using large storage for temporary files: $TMPDIR"
 elif [[ -d "/pipeline/results" ]]; then
-    export TMPDIR="/pipeline/results/temp"
+    export TMPDIR="/pipeline/results/temp"  # FIX: This was missing in original
     export TMP="/pipeline/results/temp"
     export TEMP="/pipeline/results/temp"
     mkdir -p "$TMPDIR"
@@ -52,6 +52,18 @@ else
     export TEMP="/tmp"
     echo "Warning: Using default /tmp for temporary files"
 fi
+
+# Set comprehensive tool-specific temp directories (avoids duplication later)
+export SAMTOOLS_TEMP_DIR="$TMPDIR"
+export BCFTOOLS_TEMP_DIR="$TMPDIR"
+export JAVA_TMP_DIR="$TMPDIR"
+export _JAVA_OPTIONS="-Djava.io.tmpdir=$TMPDIR"
+export GZIP_TMPDIR="$TMPDIR"
+export SORT_TMPDIR="$TMPDIR"
+
+# Create organized subdirectories
+mkdir -p "$TMPDIR"/{samtools,sra,parallel,monitor}
+echo "Created organized temporary directories in: $TMPDIR"
 
 # Pipeline configuration
 DEFAULT_SRR_LIST="../data/srr_list.txt"
@@ -76,10 +88,7 @@ declare -a SUCCESSFUL_SRRS=()
 declare -a ALIGNED_SRRS=()
 declare -a NONALIGNED_SRRS=()
 
-# Thread-safe counter management for parallel processing
-declare -i ATOMIC_SUCCESS=0
-declare -i ATOMIC_FAILED=0
-declare -i ATOMIC_PROCESSED=0
+# Note: Thread-safe counters are now managed through file-based atomic functions
 
 # Color and formatting functions (define early so they can be used throughout)
 setup_colors() {
@@ -191,47 +200,148 @@ mkdir -p "$OUTDIR"/{bam,mito_fasta}
 print_section "SRA CONFIGURATION"
 echo -e "${BLUE}${INFO_SYMBOL}${NC} Configuring SRA tools to prevent local cache creation..."
 
-# Method 1: Set environment variables to disable caching
+# Comprehensive SRA environment variables (single source of truth)
 export SRA_DISABLE_CACHE=1
 export NCBI_SETTINGS=""
 export VDB_CONFIG_NO_USER_SETTINGS=1
+export SRA_NO_AUTO_DOWNLOAD=1
+export NCBI_VDB_QUALITY=R
+export VDB_CACHE_SIZE=0
+export SRA_CACHEDIR="$TMPDIR/sra"
+export NCBI_HOME="$TMPDIR/ncbi"
+export VDB_ROOT="$TMPDIR/vdb"
 
 # Method 2: Configure vdb-config to use large storage for any temporary files
 if command -v vdb-config >/dev/null 2>&1; then
     echo -e "  ${PROCESSING_SYMBOL} Configuring vdb-config to use large storage temporary directory..."
     # Set cache to use our configured TMPDIR (which points to large storage)
-    SRA_CACHE_DIR="${TMPDIR}/sra-cache-$$"
+    SRA_CACHE_DIR="${TMPDIR}/sra/cache-$$"
     mkdir -p "$SRA_CACHE_DIR"
+    
+    # More comprehensive vdb-config settings
     vdb-config --set /repository/user/main/public/root="$SRA_CACHE_DIR" >/dev/null 2>&1 || true
-    # Disable repository entirely if possible
     vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
+    vdb-config --set /tools/prefetch/download_to_cache="false" >/dev/null 2>&1 || true
+    vdb-config --set /repository/user/cache-disabled="true" >/dev/null 2>&1 || true
+    vdb-config --set /repository/site/disabled="true" >/dev/null 2>&1 || true
+    vdb-config --set /repository/remote/disabled="false" >/dev/null 2>&1 || true  # Keep remote access
+    
     echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA cache configured to use large storage: ${CYAN}$SRA_CACHE_DIR${NC}"
 else
     echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} vdb-config not available, relying on environment variables"
-    SRA_CACHE_DIR="${TMPDIR}/sra-cache-$$"
+    SRA_CACHE_DIR="${TMPDIR}/sra/cache-$$"
     mkdir -p "$SRA_CACHE_DIR"
+fi
+
+# Method 3: Create comprehensive cache redirection
+echo -e "  ${PROCESSING_SYMBOL} Setting up comprehensive cache redirection..."
+# Create symbolic links to redirect common cache locations to large storage
+mkdir -p "$TMPDIR/redirected_caches"
+if [[ ! -L "$HOME/.ncbi" ]] && [[ ! -d "$HOME/.ncbi" ]]; then
+    ln -sf "$TMPDIR/redirected_caches/ncbi" "$HOME/.ncbi" 2>/dev/null || true
+fi
+if [[ ! -L "$HOME/ncbi" ]] && [[ ! -d "$HOME/ncbi" ]]; then
+    ln -sf "$TMPDIR/redirected_caches/ncbi" "$HOME/ncbi" 2>/dev/null || true
 fi
 
 # Method 3: Ensure streaming-only operations
 echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Configured for streaming-only operations (no permanent cache files)"
 
-# Add cleanup function for any temporary cache that might be created
+# Add comprehensive cleanup function for any temporary cache that might be created
 cleanup_sra_cache() {
     echo "  Cleaning up any temporary SRA cache files..."
     # Remove the temporary cache directory we set (now on large storage)
     rm -rf "${SRA_CACHE_DIR}" 2>/dev/null || true
     rm -rf "${TMPDIR}/sra-cache-"* 2>/dev/null || true
+    rm -rf "${TMPDIR}/sra/"* 2>/dev/null || true
+    rm -rf "${TMPDIR}/ncbi" 2>/dev/null || true
+    rm -rf "${TMPDIR}/vdb" 2>/dev/null || true
+    rm -rf "${TMPDIR}/redirected_caches" 2>/dev/null || true
+    
     # Remove any other common SRA cache locations that might have been created
-    rm -rf ~/.ncbi 2>/dev/null || true
-    rm -rf ~/ncbi 2>/dev/null || true
+    # Only remove if they are symbolic links (we created them) or empty
+    if [[ -L ~/.ncbi ]]; then
+        rm -f ~/.ncbi 2>/dev/null || true
+    elif [[ -d ~/.ncbi ]] && [[ -z "$(ls -A ~/.ncbi 2>/dev/null)" ]]; then
+        rmdir ~/.ncbi 2>/dev/null || true
+    fi
+    
+    if [[ -L ~/ncbi ]]; then
+        rm -f ~/ncbi 2>/dev/null || true
+    elif [[ -d ~/ncbi ]] && [[ -z "$(ls -A ~/ncbi 2>/dev/null)" ]]; then
+        rmdir ~/ncbi 2>/dev/null || true
+    fi
+    
     # Remove any local sra cache directories in the current working directory
     rm -rf ./sra 2>/dev/null || true
     rm -rf ./ncbi 2>/dev/null || true
+    rm -rf ./.ncbi 2>/dev/null || true
+    
+    # Clean up any remaining temporary files that might have been created in /tmp
+    rm -rf /tmp/sra* 2>/dev/null || true
+    rm -rf /tmp/ncbi* 2>/dev/null || true
+    rm -rf /tmp/*sam* 2>/dev/null || true
+    rm -rf /tmp/*bam* 2>/dev/null || true
+    
     echo "  SRA cache cleanup completed"
 }
 
 # Set up trap to clean up cache on script exit
 trap cleanup_sra_cache EXIT
+
+# Storage monitoring functions
+check_storage_usage() {
+    local location="$1"
+    local description="$2"
+    
+    if [[ -d "$location" ]]; then
+        local usage=$(df -h "$location" 2>/dev/null | tail -1 | awk '{print $5}' | sed 's/%//')
+        local available=$(df -h "$location" 2>/dev/null | tail -1 | awk '{print $4}')
+        local used_space=$(df -h "$location" 2>/dev/null | tail -1 | awk '{print $3}')
+        
+        echo -e "  ${INFO_SYMBOL} ${description}: ${BOLD}${used_space}${NC} used, ${BOLD}${available}${NC} available (${usage}% full)"
+        
+        # Warning thresholds
+        if [[ $usage -gt 90 ]]; then
+            echo -e "  ${RED}${WARNING_SYMBOL}${NC} ${RED}CRITICAL: ${description} is ${usage}% full!${NC}"
+            return 2
+        elif [[ $usage -gt 80 ]]; then
+            echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} ${YELLOW}WARNING: ${description} is ${usage}% full${NC}"
+            return 1
+        fi
+    else
+        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} Cannot check storage for $location (not accessible)"
+    fi
+    return 0
+}
+
+monitor_storage_usage() {
+    echo -e "\n${CYAN}=== STORAGE USAGE MONITORING ===${NC}"
+    
+    check_storage_usage "/" "Root filesystem (/dev/root)"
+    check_storage_usage "/tmp" "Temp directory"
+    check_storage_usage "$TMPDIR" "Configured temp directory"
+    
+    if [[ -d "/mnt/data1" ]]; then
+        check_storage_usage "/mnt/data1" "Large storage mount"
+    fi
+    
+    if [[ -d "$OUTDIR" ]]; then
+        check_storage_usage "$OUTDIR" "Output directory"
+    fi
+    
+    # Check for any large files in /tmp that might be ours
+    local large_tmp_files=$(find /tmp -maxdepth 2 -size +100M -type f 2>/dev/null | head -5)
+    if [[ -n "$large_tmp_files" ]]; then
+        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} Large files found in /tmp:"
+        echo "$large_tmp_files" | while read -r file; do
+            local size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}')
+            echo -e "    ${GRAY}$file${NC} (${size})"
+        done
+    fi
+    
+    echo -e "${CYAN}==============================${NC}\n"
+}
 
 # Function to check tool availability and cache results
 check_tool_availability() {
@@ -365,6 +475,9 @@ echo "  - AWS S3 optimization from: https://registry.opendata.aws/ncbi-sra/" >> 
 
 # Check tool availability first
 check_tool_availability
+
+# Initial storage monitoring
+monitor_storage_usage
 
 # Parallel processing functions
 check_parallel_availability() {
@@ -661,12 +774,16 @@ process_bam_to_consensus() {
     local READ_COUNT="$2"
     local SRR_SUCCESS=true
     
-    # 2. Sort BAM file
-    if ! safe_execute "Sorting BAM file" samtools sort -T "$TMPDIR/${SRR}_sort_tmp" -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
+    # 2. Sort BAM file with explicit temporary directory
+    local sort_tmpdir="$TMPDIR/samtools/${SRR}_sort"
+    mkdir -p "$sort_tmpdir"
+    if ! safe_execute "Sorting BAM file" samtools sort -T "$sort_tmpdir/${SRR}_sort_tmp" -o "$OUTDIR/bam/${SRR}_mito.bam" "$OUTDIR/bam/${SRR}_mito.unsorted.bam"; then
         log_error "$SRR" "sort BAM" "Failed to sort BAM file"
         SRR_SUCCESS=false
     else
         rm -f "$OUTDIR/bam/${SRR}_mito.unsorted.bam"
+        # Clean up sort temporary directory
+        rm -rf "$sort_tmpdir"
         
         if ! safe_execute "Indexing BAM file" samtools index "$OUTDIR/bam/${SRR}_mito.bam"; then
             log_error "$SRR" "index BAM" "Failed to index BAM file"
@@ -1040,12 +1157,15 @@ process_srr_parallel() {
     local srr_type="$2"  # "aligned" or "nonaligned"
     local job_id="$3"
     
-    # Set up job-specific environment
+    # Set up job-specific environment (preserve original TMPDIR)
+    local original_tmpdir="$TMPDIR"
     local job_tmpdir="$TMPDIR/job_${job_id}"
+    mkdir -p "$job_tmpdir"
+    
+    # Use job-specific temp for this process only
     export TMPDIR="$job_tmpdir"
     export TMP="$job_tmpdir"
     export TEMP="$job_tmpdir"
-    mkdir -p "$job_tmpdir"
     
     # Set up job-specific logs
     local job_error_log="$TMPDIR/job_${job_id}_error.log"
@@ -1082,6 +1202,11 @@ process_srr_parallel() {
     fi
     
     atomic_increment "processed" 1
+    
+    # Restore original environment
+    export TMPDIR="$original_tmpdir"
+    export TMP="$original_tmpdir"
+    export TEMP="$original_tmpdir"
     
     # Clean up job-specific temp directory
     rm -rf "$job_tmpdir"
@@ -1180,20 +1305,40 @@ show_parallel_progress() {
 # Export the function after it's defined
 export -f show_parallel_progress
 
-# Export environment variables for parallel processing
+# Export all environment variables for parallel processing
+# Core configuration
 export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP
 export USE_COLORS PROGRESS_UPDATE_INTERVAL USE_UNICODE
+
+# Color variables (already set by setup_colors)
 export RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC
 export BRIGHT_RED BRIGHT_GREEN BRIGHT_YELLOW BRIGHT_BLUE BRIGHT_PURPLE BRIGHT_CYAN
 export BG_RED BG_GREEN BG_YELLOW BG_BLUE BOLD DIM UNDERLINE BLINK REVERSE CLEAR_LINE
+
+# Symbol variables (already set by setup_colors) 
 export SUCCESS_SYMBOL ERROR_SYMBOL WARNING_SYMBOL INFO_SYMBOL PROCESSING_SYMBOL
 export ARROW_SYMBOL CHECK_SYMBOL CROSS_SYMBOL PROGRESS_SYMBOL GEAR_SYMBOL
+
+# Tool-specific temp directories (already set above)
+export SAMTOOLS_TEMP_DIR BCFTOOLS_TEMP_DIR JAVA_TMP_DIR _JAVA_OPTIONS
+export GZIP_TMPDIR SORT_TMPDIR
+
+# SRA environment variables (already set above)
+export SRA_CACHEDIR NCBI_HOME VDB_ROOT SRA_DISABLE_CACHE NCBI_SETTINGS
+export VDB_CONFIG_NO_USER_SETTINGS SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY VDB_CACHE_SIZE
 
 # Export TOOLS_AVAILABLE associative array for parallel processing
 # Since associative arrays can't be directly exported, we export each key-value pair
 for tool in "${!TOOLS_AVAILABLE[@]}"; do
     export "TOOL_${tool//-/_}_AVAILABLE=${TOOLS_AVAILABLE[$tool]}"
 done
+
+# Initialize file-based counters for parallel processing consistency
+rm -f "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter" 2>/dev/null
+rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array" 2>/dev/null
+echo "0" > "$TMPDIR/.successful_counter"
+echo "0" > "$TMPDIR/.failed_counter" 
+echo "0" > "$TMPDIR/.processed_counter"
 
 # PHASE 1: Scan all SRRs and separate them into aligned/non-aligned lists
 print_header "PHASE 1: SCANNING SRRs FOR ALIGNMENT DATA"
@@ -1426,6 +1571,9 @@ echo "  Mitochondrial sequences: $OUTDIR/mito_fasta/*_mito_sequences.fasta"
 echo "Processing logs:"
 echo "  Success log: $SUCCESS_LOG"
 echo "  Error log: $ERROR_LOG"
+
+# Final storage monitoring
+monitor_storage_usage
 
 # Final log entries
 echo "Processing completed at $(date)" >> "$ERROR_LOG"

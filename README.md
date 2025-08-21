@@ -79,9 +79,11 @@ cd deployment/
 docker build -t mito-pipeline-aws -f docker/Dockerfile .
 
 # 2. Run pipeline in interactive mode
-docker run --rm --it\
-  -v $(pwd)/../../data:/data:ro \
-  -v $(pwd)/results:/pipeline/results:rw \
+mkdir /mnt/data1/results
+sudo chmod 777 /mnt/data1/results
+docker run --rm -it\
+  -v $(pwd)/data:/data:ro \
+  -v /mnt/data1/results:/pipeline/results:rw \
   mito-pipeline-aws interactive
 
 # 3. Excecute processing script
