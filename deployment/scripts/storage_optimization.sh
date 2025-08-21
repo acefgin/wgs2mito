@@ -155,12 +155,32 @@ safe_remove() {
     local total_size=0
     for item in "${targets_found[@]}"; do
         if [[ -e "$item" ]]; then
-            local item_size=$(du -sb "$item" 2>/dev/null | cut -f1 || echo "0")
-            total_size=$((total_size + item_size))
+            local item_size=$(du -sb "$item" 2>/dev/null | cut -f1 | tr -d ' \t\n' || echo "0")
+            # Ensure item_size is a valid number
+            if [[ "$item_size" =~ ^[0-9]+$ ]]; then
+                total_size=$((total_size + item_size))
+            else
+                print_verbose "Warning: Invalid size for $item: '$item_size'"
+            fi
         fi
     done
     
-    local human_size=$(numfmt --to=iec --suffix=B "$total_size" 2>/dev/null || echo "${total_size}B")
+    # Convert to human readable format
+    local human_size
+    if command -v numfmt >/dev/null 2>&1; then
+        human_size=$(numfmt --to=iec --suffix=B "$total_size" 2>/dev/null || echo "${total_size}B")
+    else
+        # Fallback for systems without numfmt
+        if [[ $total_size -gt 1073741824 ]]; then
+            human_size="$(( total_size / 1073741824 ))GB"
+        elif [[ $total_size -gt 1048576 ]]; then
+            human_size="$(( total_size / 1048576 ))MB"
+        elif [[ $total_size -gt 1024 ]]; then
+            human_size="$(( total_size / 1024 ))KB"
+        else
+            human_size="${total_size}B"
+        fi
+    fi
     
     if [[ "$total_size" -eq 0 ]]; then
         print_verbose "No space to free from: $description"
