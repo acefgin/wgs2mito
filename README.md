@@ -75,14 +75,17 @@ cd rodent_mt_seq
 ### **Option 2: Docker (Recommended)**
 ```bash
 # 1. Build container
-cd deployment/docker
-docker build -t mito-pipeline-aws .
+cd deployment/
+docker build -t mito-pipeline-aws -f docker/Dockerfile .
 
-# 2. Run pipeline
-docker run --rm \
+# 2. Run pipeline in interactive mode
+docker run --rm --it\
   -v $(pwd)/../../data:/data:ro \
   -v $(pwd)/results:/pipeline/results:rw \
-  mito-pipeline-aws process /data/test_srr.txt
+  mito-pipeline-aws interactive
+
+# 3. Excecute processing script
+./scripts/seqGet_aws.sh ../data/srr_list.txt
 ```
 
 ### **Option 3: AWS Deployment**
