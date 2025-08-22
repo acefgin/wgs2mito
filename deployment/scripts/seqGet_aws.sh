@@ -960,6 +960,7 @@ monitor_progress() {
         local stall_count=0
         local process_exit_code=0
         local last_update=0
+        local last_status_update=0
         
         while kill -0 "$pid" 2>/dev/null; do
             if [[ -f "$file" ]]; then
@@ -968,9 +969,12 @@ monitor_progress() {
                 local current_time=$(date +%s)
                 local file_basename=$(basename "$file")
                 
-                # Update job status with current file info
-                update_job_status "CURRENT_FILE" "$file_basename"
-                update_job_status "CURRENT_SIZE" "$human_size"
+                # Update job status more frequently (every 2 seconds) for responsive display
+                if [[ $((current_time - last_status_update)) -ge 2 ]]; then
+                    update_job_status "CURRENT_FILE" "$file_basename"
+                    update_job_status "CURRENT_SIZE" "$human_size"
+                    last_status_update=$current_time
+                fi
                 
                 if [[ "$current_size" -gt "$last_size" ]]; then
                     # Only log significant progress changes every 15 seconds to reduce log spam
@@ -1319,7 +1323,7 @@ show_parallel_progress() {
         local mins=$((elapsed / 60))
         local secs=$((elapsed % 60))
         
-        # Update progress display every few seconds
+        # Update progress display every 2 seconds with timestamp validation for accuracy
         dots_count=$(((dots_count + 1) % 4))
         local dots=$(printf "%.*s" $dots_count "...")
         
@@ -1335,6 +1339,12 @@ show_parallel_progress() {
             printf "\n"
             echo "$active_jobs" | while read -r status_file; do
                 if [[ -f "$status_file" ]]; then
+                    # Check if status file is fresh (modified within last 10 seconds)
+                    local file_mod_time=$(stat -c %Y "$status_file" 2>/dev/null || echo "0")
+                    local current_time=$(date +%s)
+                    local file_age=$((current_time - file_mod_time))
+                    local is_fresh=$([[ $file_age -le 10 ]] && echo "true" || echo "false")
+                    
                     local job_id=$(grep "^JOB_ID=" "$status_file" 2>/dev/null | cut -d'=' -f2)
                     local srr=$(grep "^SRR=" "$status_file" 2>/dev/null | cut -d'=' -f2)
                     local current_file=$(grep "^CURRENT_FILE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
@@ -1343,10 +1353,20 @@ show_parallel_progress() {
                     
                     if [[ -n "$job_id" && -n "$srr" ]]; then
                         if [[ -n "$current_file" && "$current_file" != "waiting..." ]]; then
-                            if [[ "$USE_COLORS" == "true" ]]; then
-                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                            # Only show current size if status file is fresh
+                            if [[ "$is_fresh" == "true" ]]; then
+                                if [[ "$USE_COLORS" == "true" ]]; then
+                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                                else
+                                    echo "  Job $job_id: $srr -> $step -> $current_file ($current_size)"
+                                fi
                             else
-                                echo "  Job $job_id: $srr -> $step -> $current_file ($current_size)"
+                                # Show stale data indicator when status file is old
+                                if [[ "$USE_COLORS" == "true" ]]; then
+                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GRAY}$current_size [${file_age}s ago]${NC})"
+                                else
+                                    echo "  Job $job_id: $srr -> $step -> $current_file ($current_size [${file_age}s ago])"
+                                fi
                             fi
                         else
                             if [[ "$USE_COLORS" == "true" ]]; then
@@ -1377,7 +1397,7 @@ show_parallel_progress() {
             last_completed=$completed
         fi
         
-        sleep 3
+        sleep 2
     done
     
     # Final status
