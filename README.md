@@ -87,7 +87,7 @@ docker run --rm -it\
   mito-pipeline-aws interactive
 
 # 3. Excecute processing script
-./scripts/seqGet_aws.sh ../data/srr_list.txt
+PARALLEL_JOBS=8 THREADS_PER_JOB=1  ./scripts/seqGet_aws.sh ../data/srr_list.txt
 ```
 
 ### **Option 3: AWS Deployment**

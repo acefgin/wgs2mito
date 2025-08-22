@@ -68,8 +68,9 @@ RUN apt-get update && apt-get install -y \
     jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install AWS CloudWatch agent (for monitoring)
-RUN wget -q https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb && \
+# Install AWS CloudWatch agent (for monitoring) - architecture aware
+RUN ARCH=$(dpkg --print-architecture) && \
+    wget -q "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/${ARCH}/latest/amazon-cloudwatch-agent.deb" && \
     dpkg -i amazon-cloudwatch-agent.deb && \
     rm amazon-cloudwatch-agent.deb
 
