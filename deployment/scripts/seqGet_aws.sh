@@ -966,6 +966,11 @@ monitor_progress() {
                 local current_size=$(stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo "0")
                 local human_size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0")
                 local current_time=$(date +%s)
+                local file_basename=$(basename "$file")
+                
+                # Update job status with current file info
+                update_job_status "CURRENT_FILE" "$file_basename"
+                update_job_status "CURRENT_SIZE" "$human_size"
                 
                 if [[ "$current_size" -gt "$last_size" ]]; then
                     # Only log significant progress changes every 15 seconds to reduce log spam
@@ -983,6 +988,10 @@ monitor_progress() {
                         echo "[$(date '+%H:%M:%S')] ${progress_prefix}Warning: Stalled for ${stall_seconds}s at $human_size" >> "$progress_log"
                     fi
                 fi
+            else
+                # Update status to show waiting for file
+                update_job_status "CURRENT_FILE" "waiting..."
+                update_job_status "CURRENT_SIZE" "0"
             fi
             sleep "$PROGRESS_UPDATE_INTERVAL"
         done
@@ -1155,6 +1164,22 @@ atomic_append() {
     rm -f "$lock_file"
 }
 
+# Function to update job status with current file information
+update_job_status() {
+    local key="$1"
+    local value="$2"
+    
+    # Only update if we have a job status file
+    if [[ -n "${JOB_STATUS_FILE:-}" ]] && [[ -f "$JOB_STATUS_FILE" ]]; then
+        # Use sed to update the specific key
+        if grep -q "^${key}=" "$JOB_STATUS_FILE"; then
+            sed -i "s|^${key}=.*|${key}=${value}|" "$JOB_STATUS_FILE"
+        else
+            echo "${key}=${value}" >> "$JOB_STATUS_FILE"
+        fi
+    fi
+}
+
 # Function to process a single SRR in parallel context
 process_srr_parallel() {
     local srr="$1"
@@ -1171,10 +1196,22 @@ process_srr_parallel() {
     export TMP="$job_tmpdir"
     export TEMP="$job_tmpdir"
     
-    # Set up job-specific logs
+    # Set up job-specific logs and status files
     local job_error_log="$TMPDIR/job_${job_id}_error.log"
     local job_success_log="$TMPDIR/job_${job_id}_success.log"
+    local job_status_file="$original_tmpdir/job_${job_id}_status.txt"
     export JOB_LOG="$job_success_log"  # For monitor_progress to use
+    export JOB_STATUS_FILE="$job_status_file"  # For tracking current file/status
+    
+    # Initialize job status file
+    echo "JOB_ID=$job_id" > "$job_status_file"
+    echo "SRR=$srr" >> "$job_status_file"
+    echo "TYPE=$srr_type" >> "$job_status_file"
+    echo "STATUS=starting" >> "$job_status_file"
+    echo "START_TIME=$(date '+%Y-%m-%d %H:%M:%S')" >> "$job_status_file"
+    echo "CURRENT_FILE=" >> "$job_status_file"
+    echo "CURRENT_SIZE=" >> "$job_status_file"
+    echo "STEP=" >> "$job_status_file"
     
     echo "[JOB $job_id] Processing $srr ($srr_type) at $(date)" | tee -a "$job_error_log"
     
@@ -1183,14 +1220,32 @@ process_srr_parallel() {
     
     # Process based on type
     if [[ "$srr_type" == "aligned" ]]; then
+        # Update status before processing
+        sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
+        sed -i "s/STEP=.*/STEP=sam-dump extraction/" "$job_status_file"
+        
         if process_aligned_srr "$srr" "$job_id"; then
             success=true
             read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
+            # Update final status
+            sed -i "s/STATUS=.*/STATUS=completed/" "$job_status_file"
+            sed -i "s/STEP=.*/STEP=finished/" "$job_status_file"
+        else
+            sed -i "s/STATUS=.*/STATUS=failed/" "$job_status_file"
         fi
     else
+        # Update status before processing
+        sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
+        sed -i "s/STEP=.*/STEP=fasterq-dump extraction/" "$job_status_file"
+        
         if process_nonaligned_srr "$srr" "$job_id"; then
             success=true
             read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
+            # Update final status
+            sed -i "s/STATUS=.*/STATUS=completed/" "$job_status_file"
+            sed -i "s/STEP=.*/STEP=finished/" "$job_status_file"
+        else
+            sed -i "s/STATUS=.*/STATUS=failed/" "$job_status_file"
         fi
     fi
     
@@ -1212,8 +1267,11 @@ process_srr_parallel() {
     export TMP="$original_tmpdir"
     export TEMP="$original_tmpdir"
     
-    # Clean up job-specific temp directory
+    # Clean up job-specific temp directory but keep status file for monitoring
     rm -rf "$job_tmpdir"
+    
+    # Mark completion time in status file
+    echo "END_TIME=$(date '+%Y-%m-%d %H:%M:%S')" >> "$job_status_file"
     
     return $([[ "$success" == true ]] && echo 0 || echo 1)
 }
@@ -1234,6 +1292,7 @@ export -f log_warning
 export -f monitor_progress
 export -f atomic_increment
 export -f atomic_append
+export -f update_job_status
 
 # Function to display parallel job progress summary
 show_parallel_progress() {
@@ -1268,6 +1327,37 @@ show_parallel_progress() {
             printf "\r${CLEAR_LINE}${BLUE}Status:${NC} ${GREEN}✓ $completed${NC} | ${RED}✗ $failed${NC} | ${YELLOW}⟳ $active${NC} active | ${GRAY}Time: ${mins}m ${secs}s${NC} $dots"
         else
             printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s $dots"
+        fi
+        
+        # Show active job details - find currently active jobs
+        local active_jobs=$(find "$TMPDIR" -name "job_*_status.txt" -type f -exec grep -l "STATUS=processing" {} \; 2>/dev/null | head -3)
+        if [[ -n "$active_jobs" ]] && [[ $active -gt 0 ]]; then
+            printf "\n"
+            echo "$active_jobs" | while read -r status_file; do
+                if [[ -f "$status_file" ]]; then
+                    local job_id=$(grep "^JOB_ID=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local srr=$(grep "^SRR=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local current_file=$(grep "^CURRENT_FILE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local current_size=$(grep "^CURRENT_SIZE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local step=$(grep "^STEP=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    
+                    if [[ -n "$job_id" && -n "$srr" ]]; then
+                        if [[ -n "$current_file" && "$current_file" != "waiting..." ]]; then
+                            if [[ "$USE_COLORS" == "true" ]]; then
+                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                            else
+                                echo "  Job $job_id: $srr -> $step -> $current_file ($current_size)"
+                            fi
+                        else
+                            if [[ "$USE_COLORS" == "true" ]]; then
+                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}starting...${NC}"
+                            else
+                                echo "  Job $job_id: $srr -> $step -> starting..."
+                            fi
+                        fi
+                    fi
+                fi
+            done
         fi
         
         # Show recent activity from job logs
@@ -1432,6 +1522,8 @@ if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
         # Clean up temporary files
         rm -f "$aligned_job_file" "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter"
         rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array"
+        # Clean up job status files for aligned SRRs
+        rm -f "$TMPDIR/job_"*"_status.txt" 2>/dev/null || true
         
     else
         # Sequential processing fallback
@@ -1517,6 +1609,8 @@ if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
             # Clean up temporary files
             rm -f "$nonaligned_job_file" "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter"
             rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array"
+            # Clean up job status files for non-aligned SRRs
+            rm -f "$TMPDIR/job_"*"_status.txt" 2>/dev/null || true
             
         else
             # Sequential processing fallback

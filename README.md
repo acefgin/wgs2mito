@@ -72,22 +72,28 @@ cd rodent_mt_seq
 ./scripts/seqGet.sh data/test_srr.txt
 ```
 
-### **Option 2: Docker (Recommended)**
+### **Option 2: Docker interactive mode**
 ```bash
 # 1. Build container
 cd deployment/
 docker build -t mito-pipeline-aws -f docker/Dockerfile .
 
 # 2. Run pipeline in interactive mode
-mkdir /mnt/data1/results
-sudo chmod 777 /mnt/data1/results
+sudo mkdir /mnt/data/results
+sudo chmod 777 /mnt/data/results
 docker run --rm -it\
   -v $(pwd)/data:/data:ro \
-  -v /mnt/data1/results:/pipeline/results:rw \
+  -v /mnt/data/results:/pipeline/results:rw \
   mito-pipeline-aws interactive
 
 # 3. Excecute processing script
 PARALLEL_JOBS=8 THREADS_PER_JOB=1  ./scripts/seqGet_aws.sh ../data/srr_list.txt
+```
+
+### **Option 2-1: Docker headless mode**
+```bash
+# 1. Start new jobs in headless mode
+docker run -d -v $(pwd)/data:/data  -v /mnt/data/results:/pipeline/results:rw   -e PARALLEL_JOBS=8   -e THREADS_PER_JOB=1   mito-pipeline-aws process /data/srr_list.txt
 ```
 
 ### **Option 3: AWS Deployment**
