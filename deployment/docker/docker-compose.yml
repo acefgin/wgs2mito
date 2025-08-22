@@ -30,8 +30,8 @@ services:
     
     # Environment variables
     environment:
-      - PARALLEL_JOBS=${PARALLEL_JOBS:-4}
-      - THREADS_PER_JOB=${THREADS_PER_JOB:-2}
+      - PARALLEL_JOBS=${PARALLEL_JOBS:-8}
+      - THREADS_PER_JOB=${THREADS_PER_JOB:-1}
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}

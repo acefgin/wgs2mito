@@ -21,11 +21,11 @@
       },
       {
         "name": "PARALLEL_JOBS",
-        "value": "2"
+        "value": "8"
       },
       {
         "name": "THREADS_PER_JOB",
-        "value": "4"
+        "value": "1"
       },
       {
         "name": "BATCH_JOB",

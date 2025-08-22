@@ -555,14 +555,29 @@ setup_cloudwatch() {
         log_info "Setting up CloudWatch agent..."
         
         # Download and install CloudWatch agent
+        # Detect architecture
+        ARCH=$(uname -m)
+        case "$ARCH" in
+            "x86_64")
+                CW_ARCH="amd64"
+                ;;
+            "aarch64"|"arm64")
+                CW_ARCH="arm64"
+                ;;
+            *)
+                log_error "Unsupported architecture: $ARCH"
+                return 1
+                ;;
+        esac
+        
         case "$PACKAGE_MANAGER" in
             "yum"|"dnf")
-                wget -q "https://amazoncloudwatch-agent.s3.amazonaws.com/amazon_linux/amd64/latest/amazon-cloudwatch-agent.rpm"
+                wget -q "https://amazoncloudwatch-agent.s3.amazonaws.com/amazon_linux/${CW_ARCH}/latest/amazon-cloudwatch-agent.rpm"
                 sudo rpm -U amazon-cloudwatch-agent.rpm
                 rm -f amazon-cloudwatch-agent.rpm
                 ;;
             "apt")
-                wget -q "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb"
+                wget -q "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/${CW_ARCH}/latest/amazon-cloudwatch-agent.deb"
                 sudo dpkg -i amazon-cloudwatch-agent.deb
                 rm -f amazon-cloudwatch-agent.deb
                 ;;
