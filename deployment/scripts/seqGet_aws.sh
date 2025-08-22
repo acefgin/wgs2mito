@@ -930,7 +930,7 @@ process_nonaligned_srr() {
     process_bam_to_consensus "$SRR" "$READ_COUNT"
 }
 
-# Function to monitor file growth with enhanced color-coded progress (optimized for parallel processing)
+# Function to monitor file growth with unified progress tracking
 monitor_progress() {
     local file="$1"
     local pid="$2"
@@ -943,18 +943,25 @@ monitor_progress() {
         progress_prefix="${GRAY}[Job ${srr_index}]${NC} "
     fi
     
-    # For parallel processing, use file-based logging instead of terminal updates
+    # Create progress log for unified logging approach
     local progress_log="${TMPDIR}/progress_${pid}_${RANDOM}.log"
-    local is_parallel_context=false
     
-    # Detect if we're in a parallel context (GNU parallel sets PARALLEL_PID)
-    if [[ -n "${PARALLEL_PID:-}" ]] || [[ -n "$srr_index" ]]; then
-        is_parallel_context=true
+    # Check if we're in parallel context (has job status file)
+    local has_job_status_file=false
+    if [[ -n "${JOB_STATUS_FILE:-}" ]] && [[ -f "${JOB_STATUS_FILE:-}" ]]; then
+        has_job_status_file=true
     fi
     
-    if [[ "$is_parallel_context" == true ]]; then
-        # In parallel context, use discrete progress updates to log files
-        echo "[$(date '+%H:%M:%S')] ${progress_prefix}Starting monitoring: $description" >> "$progress_log"
+    # Unified monitoring approach for both parallel and sequential
+    echo "[$(date '+%H:%M:%S')] ${progress_prefix}Starting monitoring: $description" >> "$progress_log"
+    
+    if [[ "$has_job_status_file" == true ]]; then
+        echo "[INFO] monitor_progress: Using parallel mode with job status file" >> "$progress_log"
+    else
+        # For sequential mode, show progress on terminal
+        echo "[INFO] monitor_progress: Using sequential mode with terminal display" >> "$progress_log"
+        echo -e "  ${progress_prefix}${BLUE}${GEAR_SYMBOL}${NC} Monitoring progress for: ${CYAN}$description${NC}"
+    fi
         
         local last_size=0
         local stall_count=0
@@ -1025,7 +1032,7 @@ monitor_progress() {
         rm -f "$progress_log" 2>/dev/null || true
         
     else
-        # Sequential processing - use original interactive progress display
+        # Sequential processing - use simplified interactive progress display
         echo -e "  ${progress_prefix}${BLUE}${GEAR_SYMBOL}${NC} Monitoring progress for: ${CYAN}$description${NC}"
         
         local last_size=0
@@ -1465,7 +1472,7 @@ while read -r SRR; do
   [[ -z "$SRR" || "$SRR" =~ ^#.*$ ]] && continue
   
   ((TOTAL_SRRS++))
-  echo -e "\n${BOLD}Checking SRR $SRR${NC} ${GRAY}($TOTAL_SRRS)${NC} for alignment data..."
+  echo -e "\n${BOLD}Checking Run $SRR${NC} ${GRAY}($TOTAL_SRRS)${NC} for alignment data..."
   
   if check_sra_alignments "$SRR"; then
     echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Has alignment data ${ARROW_SYMBOL} will use ${CYAN}sam-dump${NC} approach"
