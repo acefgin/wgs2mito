@@ -79,6 +79,10 @@ USE_COLORS=true  # Set to false to disable color output
 PROGRESS_UPDATE_INTERVAL=5  # Seconds between progress updates
 USE_UNICODE=true  # Set to false to disable unicode symbols
 
+# Google Drive upload configuration
+ENABLE_GOOGLE_DRIVE="${ENABLE_GOOGLE_DRIVE:-true}"  # Set to false to disable Google Drive upload feature
+AUTO_UPLOAD_GDRIVE="${AUTO_UPLOAD_GDRIVE:-false}"  # Set to true to automatically upload without asking
+
 # Tool availability cache (populated by check_tool_availability)
 declare -A TOOLS_AVAILABLE
 
@@ -228,6 +232,276 @@ cleanup_sra_cache() {
 
 # Set up trap to clean up cache on script exit
 trap cleanup_sra_cache EXIT
+
+# Google Drive upload functions
+setup_google_drive() {
+    print_section "GOOGLE DRIVE CONFIGURATION"
+    
+    # Check if rclone is available
+    if ! command -v rclone >/dev/null 2>&1; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} rclone not found. Installing rclone..."
+        
+        # Install rclone
+        if command -v curl >/dev/null 2>&1; then
+            curl https://rclone.org/install.sh | sudo bash
+        elif command -v wget >/dev/null 2>&1; then
+            wget -qO- https://rclone.org/install.sh | sudo bash
+        else
+            echo -e "${RED}${ERROR_SYMBOL}${NC} Cannot install rclone: neither curl nor wget available"
+            echo -e "${YELLOW}${INFO_SYMBOL}${NC} Please install rclone manually: https://rclone.org/install/"
+            return 1
+        fi
+        
+        # Verify installation
+        if ! command -v rclone >/dev/null 2>&1; then
+            echo -e "${RED}${ERROR_SYMBOL}${NC} rclone installation failed"
+            return 1
+        fi
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} rclone installed successfully"
+    else
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} rclone is already available"
+    fi
+    
+    # Check if Google Drive remote is configured
+    local gdrive_remote="rodent_mt_gdrive"
+    if rclone listremotes | grep -q "^${gdrive_remote}:"; then
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive remote '${gdrive_remote}' already configured"
+        return 0
+    fi
+    
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Setting up Google Drive remote configuration..."
+    echo ""
+    echo "============================================================"
+    echo "GOOGLE DRIVE AUTHENTICATION REQUIRED"
+    echo "============================================================"
+    echo "You need to configure rclone for Google Drive access."
+    echo "This will open a browser window for authentication."
+    echo ""
+    echo "Steps:"
+    echo "1. Run: rclone config"
+    echo "2. Choose 'n' for new remote"
+    echo "3. Name: ${gdrive_remote}"
+    echo "4. Choose 'drive' for Google Drive"
+    echo "5. Leave client_id and client_secret blank (press Enter)"
+    echo "6. Choose 'drive' scope (full access needed for upload)"
+    echo "7. Leave root_folder_id blank unless you want to restrict access"
+    echo "8. Choose 'y' for advanced config"
+    echo "9. Choose 'y' to auto config (opens browser)"
+    echo "10. Authenticate in the browser"
+    echo "11. Choose 'y' to confirm the configuration"
+    echo "12. Choose 'q' to quit config"
+    echo ""
+    echo "Target folder: https://drive.google.com/drive/u/0/folders/1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
+    echo "============================================================"
+    echo ""
+    echo "Would you like to configure Google Drive now? (y/N)"
+    read -r response
+    
+    case "$response" in
+        [yY]|[yY][eE][sS])
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting rclone configuration..."
+            rclone config
+            
+            # Verify configuration was successful
+            if rclone listremotes | grep -q "^${gdrive_remote}:"; then
+                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive remote configured successfully!"
+                return 0
+            else
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive remote not found. Upload function will be disabled."
+                return 1
+            fi
+            ;;
+        *)
+            echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Skipping Google Drive configuration. Upload function will be disabled."
+            echo "You can configure it later by running: rclone config"
+            return 1
+            ;;
+    esac
+}
+
+upload_to_google_drive() {
+    local source_dir="$1"
+    local target_folder_id="${2:-1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5}"
+    local gdrive_remote="rodent_mt_gdrive"
+    
+    print_section "GOOGLE DRIVE UPLOAD"
+    
+    # Check if rclone and remote are configured
+    if ! command -v rclone >/dev/null 2>&1; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} rclone not available. Skipping Google Drive upload."
+        return 1
+    fi
+    
+    if ! rclone listremotes | grep -q "^${gdrive_remote}:"; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive remote '${gdrive_remote}' not configured."
+        echo "Run 'rclone config' to set it up, or rerun this script with Google Drive setup."
+        return 1
+    fi
+    
+    # Check if source directory exists and has files
+    if [[ ! -d "$source_dir" ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Source directory not found: $source_dir"
+        return 1
+    fi
+    
+    local fasta_files=($(find "$source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null))
+    if [[ ${#fasta_files[@]} -eq 0 ]]; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No FASTA files found in $source_dir"
+        return 1
+    fi
+    
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#fasta_files[@]}${NC} FASTA files to upload"
+    
+    # Create a timestamped subdirectory name for this batch
+    local batch_timestamp=$(date '+%Y%m%d_%H%M%S')
+    local batch_name="rodent_mt_sequences_${batch_timestamp}"
+    local target_path="${gdrive_remote}:${batch_name}"
+    
+    # Test connection to Google Drive
+    echo -e "${PROCESSING_SYMBOL} Testing Google Drive connection..."
+    if ! rclone lsd "${gdrive_remote}:" --max-depth 1 >/dev/null 2>&1; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Cannot connect to Google Drive. Please check your configuration."
+        echo "Try running: rclone config reconnect ${gdrive_remote}:"
+        return 1
+    fi
+    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive connection successful"
+    
+    # Create batch directory
+    echo -e "${PROCESSING_SYMBOL} Creating batch directory: ${CYAN}${batch_name}${NC}"
+    if ! rclone mkdir "$target_path" 2>/dev/null; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Directory may already exist or creation failed"
+    fi
+    
+    # Generate upload summary
+    local summary_file="$TMPDIR/upload_summary_${batch_timestamp}.txt"
+    cat > "$summary_file" <<EOF
+Rodent Mitochondrial Sequences Upload Summary
+============================================
+Upload Date: $(date)
+Batch Name: ${batch_name}
+Source Directory: ${source_dir}
+Total Files: ${#fasta_files[@]}
+
+File List:
+EOF
+    
+    for fasta_file in "${fasta_files[@]}"; do
+        local filename=$(basename "$fasta_file")
+        local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
+        local seq_count=$(grep -c "^>" "$fasta_file" 2>/dev/null || echo "0")
+        echo "  - ${filename} (${filesize}, ${seq_count} sequences)" >> "$summary_file"
+    done
+    
+    echo "" >> "$summary_file"
+    echo "Processing Details:" >> "$summary_file"
+    echo "  - Pipeline: Adaptive Mitochondrial Sequence Extraction (Alignment-Free)" >> "$summary_file"
+    echo "  - AWS S3 Source: https://registry.opendata.aws/ncbi-sra/" >> "$summary_file"
+    echo "  - Processing Mode: sam-dump + fasterq-dump fallback" >> "$summary_file"
+    echo "  - Output Format: FASTA sequences" >> "$summary_file"
+    
+    # Upload summary file first
+    echo -e "${PROCESSING_SYMBOL} Uploading summary file..."
+    if rclone copy "$summary_file" "$target_path/" --progress; then
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Summary file uploaded successfully"
+    else
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Failed to upload summary file"
+    fi
+    
+    # Upload FASTA files with progress monitoring
+    echo -e "${PROCESSING_SYMBOL} Uploading ${BOLD}${#fasta_files[@]}${NC} FASTA files to Google Drive..."
+    echo -e "  ${CYAN}Target:${NC} Google Drive/${batch_name}/"
+    
+    local upload_success=0
+    local upload_failed=0
+    local total_size=0
+    
+    for fasta_file in "${fasta_files[@]}"; do
+        local filename=$(basename "$fasta_file")
+        local filesize_bytes=$(stat -c%s "$fasta_file" 2>/dev/null || stat -f%z "$fasta_file" 2>/dev/null || echo "0")
+        local filesize_human=$(ls -lh "$fasta_file" | awk '{print $5}')
+        
+        echo -e "  ${PROCESSING_SYMBOL} Uploading: ${CYAN}${filename}${NC} (${filesize_human})"
+        
+        # Upload with progress and error handling
+        if rclone copy "$fasta_file" "$target_path/" --progress --retries 3 --low-level-retries 10; then
+            echo -e "    ${GREEN}${SUCCESS_SYMBOL}${NC} Upload successful: ${filename}"
+            ((upload_success++))
+            total_size=$((total_size + filesize_bytes))
+        else
+            echo -e "    ${RED}${ERROR_SYMBOL}${NC} Upload failed: ${filename}"
+            ((upload_failed++))
+        fi
+    done
+    
+    # Convert total size to human readable
+    local total_size_human=$(numfmt --to=iec --suffix=B "$total_size" 2>/dev/null || echo "${total_size} bytes")
+    
+    # Upload completion summary
+    echo -e "\n${CYAN}=== UPLOAD SUMMARY ===${NC}"
+    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Successfully uploaded: ${BOLD}${upload_success}${NC} files"
+    if [[ $upload_failed -gt 0 ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Failed uploads: ${BOLD}${upload_failed}${NC} files"
+    fi
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Total data uploaded: ${BOLD}${total_size_human}${NC}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Google Drive folder: ${CYAN}${batch_name}${NC}"
+    
+    # Verify uploads by listing the remote directory
+    echo -e "\n${PROCESSING_SYMBOL} Verifying uploads..."
+    local remote_files=$(rclone ls "$target_path/" 2>/dev/null | wc -l)
+    if [[ $remote_files -gt 0 ]]; then
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Verification complete: ${BOLD}${remote_files}${NC} files found in Google Drive"
+        
+        # Show the actual files in Google Drive
+        echo -e "\nFiles in Google Drive (${batch_name}):"
+        rclone ls "$target_path/" 2>/dev/null | while read -r size filename; do
+            local size_human=$(numfmt --to=iec --suffix=B "$size" 2>/dev/null || echo "${size}B")
+            echo -e "  ${GRAY}-${NC} ${filename} (${size_human})"
+        done
+    else
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Verification failed: No files found in Google Drive"
+    fi
+    
+    # Generate shareable link information
+    echo -e "\n${CYAN}=== ACCESS INFORMATION ===${NC}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Your files have been uploaded to Google Drive"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Folder name: ${BOLD}${batch_name}${NC}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} To access: Look for the '${batch_name}' folder in your Google Drive"
+    
+    # Clean up
+    rm -f "$summary_file"
+    
+    if [[ $upload_failed -eq 0 ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# Function to ask user if they want to upload to Google Drive
+ask_google_drive_upload() {
+    echo ""
+    echo "=================================================="
+    echo "GOOGLE DRIVE UPLOAD OPTION"
+    echo "=================================================="
+    echo "Would you like to upload the generated FASTA files to Google Drive?"
+    echo ""
+    echo "This will:"
+    echo "  - Upload all *_mito_sequences.fasta files"
+    echo "  - Create a timestamped folder in Google Drive" 
+    echo "  - Include an upload summary with processing details"
+    echo "  - Verify successful upload"
+    echo ""
+    echo "Upload to Google Drive? (y/N)"
+    read -r response
+    case "$response" in
+        [yY]|[yY][eE][sS])
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
 # Storage monitoring functions
 check_storage_usage() {
@@ -1136,6 +1410,9 @@ export -f monitor_progress
 export -f atomic_increment
 export -f atomic_append
 export -f update_job_status
+export -f setup_google_drive
+export -f upload_to_google_drive
+export -f ask_google_drive_upload
 
 # Function to display parallel job progress summary
 show_parallel_progress() {
@@ -1263,6 +1540,7 @@ export -f show_parallel_progress
 export OUTDIR REF ERROR_LOG SUCCESS_LOG TMPDIR TMP TEMP MOUNT
 export USE_COLORS PROGRESS_UPDATE_INTERVAL USE_UNICODE
 export FASTERQ_TEMP_DIR FASTERQ_OUTPUT_DIR
+export ENABLE_GOOGLE_DRIVE AUTO_UPLOAD_GDRIVE
 
 # Color variables (already set by setup_colors)
 export RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC
@@ -1532,6 +1810,51 @@ echo "  Error log: $ERROR_LOG"
 
 # Final storage monitoring
 monitor_storage_usage
+
+# Google Drive Upload Section
+if [[ "$ENABLE_GOOGLE_DRIVE" == "true" && $SUCCESSFUL -gt 0 ]]; then
+    # Check if we have any successful FASTA files to upload
+    fasta_count=$(find "$OUTDIR/mito_fasta" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
+    if [[ $fasta_count -gt 0 ]]; then
+        should_upload=false
+        
+        if [[ "$AUTO_UPLOAD_GDRIVE" == "true" ]]; then
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Auto-upload enabled. Proceeding with Google Drive upload..."
+            should_upload=true
+        else
+            if ask_google_drive_upload; then
+                should_upload=true
+            fi
+        fi
+        
+        if [[ "$should_upload" == "true" ]]; then
+            # Setup Google Drive if needed
+            if setup_google_drive; then
+                echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting Google Drive upload of mitochondrial sequences..."
+                if upload_to_google_drive "$OUTDIR/mito_fasta"; then
+                    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive upload completed successfully!"
+                    echo "Google Drive upload: SUCCESS" >> "$SUCCESS_LOG"
+                else
+                    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive upload encountered some issues. Check logs for details."
+                    echo "Google Drive upload: PARTIAL/FAILED" >> "$ERROR_LOG"
+                fi
+            else
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive setup failed. Skipping upload."
+                echo "Google Drive setup: FAILED" >> "$ERROR_LOG"
+            fi
+        else
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Google Drive upload skipped by user choice."
+            echo "Google Drive upload: SKIPPED (user choice)" >> "$SUCCESS_LOG"
+        fi
+    else
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No FASTA files found for Google Drive upload."
+    fi
+elif [[ "$ENABLE_GOOGLE_DRIVE" == "false" ]]; then
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Google Drive upload disabled in configuration."
+    echo "Google Drive upload: DISABLED" >> "$SUCCESS_LOG"
+else
+    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No successful processing results. Skipping Google Drive upload."
+fi
 
 # Final log entries
 echo "Processing completed at $(date)" >> "$ERROR_LOG"
