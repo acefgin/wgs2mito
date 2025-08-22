@@ -18,6 +18,7 @@ deployment/
 │
 ├── scripts/                    # Deployment and container scripts
 │   ├── seqGet_aws.sh          # AWS-optimized alignment-free pipeline script
+│   ├── upload_to_gdrive.sh    # Standalone Google Drive upload script
 │   ├── setup_aws_environment.sh # EC2 environment setup
 │   ├── container_entrypoint.sh # Docker container entrypoint
 │   ├── monitor_container.sh    # Container monitoring
@@ -29,7 +30,8 @@ deployment/
     ├── AWS_DEPLOYMENT_GUIDE.md        # AWS deployment guide
     ├── AWS_PERFORMANCE_MONITORING.md  # Performance monitoring
     ├── AWS_COST_OPTIMIZATION.md       # Cost optimization strategies
-    └── DOCKER_DEPLOYMENT_GUIDE.md     # Docker containerization guide
+    ├── DOCKER_DEPLOYMENT_GUIDE.md     # Docker containerization guide
+    └── google_drive_upload.md         # Google Drive upload documentation
 ```
 
 ## 🚀 Quick Start
@@ -46,6 +48,19 @@ docker compose up
 cd deployment
 ./scripts/deploy-scripts/build-and-push.sh
 aws ecs register-task-definition --cli-input-json file://aws/aws-ecs-task-definition.json
+```
+
+### Google Drive Upload
+```bash
+# Integrated with main pipeline (prompted at completion)
+./scripts/seqGet_aws.sh data/srr_list.txt
+
+# Standalone upload from previous results
+./scripts/upload_to_gdrive.sh /path/to/mito_fasta
+
+# Automated upload (no prompts)
+export AUTO_UPLOAD_GDRIVE=true
+./scripts/seqGet_aws.sh data/srr_list.txt
 ```
 
 ### EC2 Setup
