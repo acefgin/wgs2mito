@@ -310,11 +310,11 @@ upload_file_to_drive() {
     
     local supports_param=""
     if [[ "$SHARED_DRIVE" == "true" ]]; then
-        supports_param="?supportsAllDrives=true"
+        supports_param="&supportsAllDrives=true"
     fi
     
     # Use resumable upload for better reliability
-    local upload_url=$(curl -s -X POST "$UPLOAD_API_BASE/files$supports_param&uploadType=resumable" \
+    local upload_url=$(curl -s -X POST "$UPLOAD_API_BASE/files?uploadType=resumable$supports_param" \
         -H "Authorization: Bearer $ACCESS_TOKEN" \
         -H "Content-Type: application/json" \
         -d "$metadata" \
@@ -322,6 +322,8 @@ upload_file_to_drive() {
     
     if [[ -z "$upload_url" ]]; then
         echo -e "${RED}${ERROR_SYMBOL}${NC} Failed to initiate upload for: $filename" >&2
+        echo "Debug: API endpoint: $UPLOAD_API_BASE/files?uploadType=resumable$supports_param" >&2
+        echo "Debug: Metadata: $metadata" >&2
         return 1
     fi
     
@@ -336,7 +338,7 @@ upload_file_to_drive() {
         return 0
     else
         echo -e "${RED}${ERROR_SYMBOL}${NC} Upload failed for: $filename" >&2
-        echo "$response" | jq -r '.error.message // .error // .' >&2
+        echo "Debug: Response: $response" >&2
         return 1
     fi
 }
@@ -356,6 +358,47 @@ test_drive_connection() {
         echo "$response" | jq -r '.error.message // .error // .' >&2
         return 1
     fi
+}
+
+verify_parent_folder() {
+    local parent_id="$1"
+    
+    if [[ -z "$parent_id" ]]; then
+        return 0  # No parent folder specified, upload to root
+    fi
+    
+    echo -e "${PROCESSING_SYMBOL} Verifying parent folder access..."
+    
+    local supports_param=""
+    if [[ "$SHARED_DRIVE" == "true" ]]; then
+        supports_param="?supportsAllDrives=true"
+    fi
+    
+    local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
+        "$DRIVE_API_BASE/files/$parent_id$supports_param&fields=id,name,mimeType,parents,capabilities")
+    
+    local folder_name=$(echo "$response" | jq -r '.name // empty')
+    local mime_type=$(echo "$response" | jq -r '.mimeType // empty')
+    local error_message=$(echo "$response" | jq -r '.error.message // empty')
+    
+    if [[ -n "$error_message" && "$error_message" != "null" ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Cannot access parent folder: $error_message"
+        echo ""
+        echo "Possible solutions:"
+        echo "1. Verify the folder ID is correct: $parent_id"
+        echo "2. Check if you have access to this folder"
+        echo "3. If it's in a Shared Drive, add --shared-drive flag"
+        echo "4. Try without --parent to upload to your root Drive folder"
+        return 1
+    fi
+    
+    if [[ "$mime_type" != "application/vnd.google-apps.folder" ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Parent ID is not a folder (type: $mime_type)"
+        return 1
+    fi
+    
+    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Parent folder verified: $folder_name"
+    return 0
 }
 
 upload_fasta_files() {
@@ -379,16 +422,20 @@ upload_fasta_files() {
         exit 1
     fi
     
-    # Create timestamped folder
-    local timestamp=$(date '+%Y%m%d_%H%M%S')
-    local folder_name="rodent_mt_sequences_${timestamp}"
-    
-    echo -e "${PROCESSING_SYMBOL} Creating folder: ${CYAN}${folder_name}${NC}"
-    local upload_folder_id
-    if ! upload_folder_id=$(create_drive_folder "$folder_name" "$PARENT_FOLDER"); then
+    # Verify parent folder access if specified
+    if ! verify_parent_folder "$PARENT_FOLDER"; then
         exit 1
     fi
-    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Created folder with ID: $upload_folder_id"
+    
+    # Use parent folder directly for uploads
+    local upload_folder_id="$PARENT_FOLDER"
+    local timestamp=$(date '+%Y%m%d_%H%M%S')
+    
+    if [[ -n "$PARENT_FOLDER" ]]; then
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Uploading directly to specified parent folder"
+    else
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Uploading to your Google Drive root folder"
+    fi
     
     # Create summary
     local summary_file="/tmp/upload_summary_${timestamp}.txt"
@@ -398,7 +445,7 @@ Rodent Mitochondrial Sequences Upload
 Upload Date: $(date)
 Source Directory: $(realpath "$source_dir")
 Total Files: ${#fasta_files[@]}
-Google Drive Folder ID: $upload_folder_id
+Target Folder ID: ${upload_folder_id:-"Root Drive"}
 
 File List:
 EOF
@@ -423,12 +470,15 @@ EOF
     local failed=0
     
     echo -e "${PROCESSING_SYMBOL} Uploading FASTA files..."
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Processing ${#fasta_files[@]} files..."
+    
     for fasta_file in "${fasta_files[@]}"; do
         local filename=$(basename "$fasta_file")
         local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
         
         echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize})"
         
+        # Continue with upload even if one fails
         if upload_file_to_drive "$fasta_file" "$upload_folder_id"; then
             echo -e "    ${GREEN}${SUCCESS_SYMBOL}${NC} Success"
             ((success++))
@@ -436,21 +486,33 @@ EOF
             echo -e "    ${RED}${ERROR_SYMBOL}${NC} Failed"
             ((failed++))
         fi
+        
+        # Small delay to avoid rate limiting
+        sleep 0.5
     done
     
     # Results
     echo -e "\n${CYAN}=== UPLOAD COMPLETE ===${NC}"
     echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Successful: ${BOLD}${success}${NC} files"
     [[ $failed -gt 0 ]] && echo -e "${RED}${ERROR_SYMBOL}${NC} Failed: ${BOLD}${failed}${NC} files"
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Google Drive folder: ${BOLD}${folder_name}${NC}"
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Folder ID: ${BOLD}${upload_folder_id}${NC}"
+    if [[ -n "$upload_folder_id" ]]; then
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Target folder ID: ${BOLD}${upload_folder_id}${NC}"
+    else
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Target: Google Drive root folder"
+    fi
     
     # Verify uploads
-    echo -e "\n${PROCESSING_SYMBOL} Verifying upload..."
-    local verification_response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
-        "$DRIVE_API_BASE/files?q='$upload_folder_id'+in+parents&fields=files(name)")
-    local remote_count=$(echo "$verification_response" | jq -r '.files | length')
-    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Found ${BOLD}${remote_count}${NC} files in Google Drive folder"
+    if [[ -n "$upload_folder_id" ]]; then
+        echo -e "\n${PROCESSING_SYMBOL} Verifying upload..."
+        local supports_param=""
+        if [[ "$SHARED_DRIVE" == "true" ]]; then
+            supports_param="&supportsAllDrives=true"
+        fi
+        local verification_response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
+            "$DRIVE_API_BASE/files?q='$upload_folder_id'+in+parents&fields=files(name)$supports_param")
+        local remote_count=$(echo "$verification_response" | jq -r '.files | length')
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Found ${BOLD}${remote_count}${NC} files in target folder"
+    fi
     
     # Cleanup
     rm -f "$summary_file"
@@ -536,10 +598,9 @@ Options:
 
 This script:
   1. Authenticates with Google Drive using OAuth device flow
-  2. Creates a timestamped folder in Google Drive
-  3. Uploads all *_mito_sequences.fasta files
-  4. Creates an upload summary
-  5. Verifies successful upload
+  2. Uploads all *_mito_sequences.fasta files directly to specified folder
+  3. Creates an upload summary
+  4. Verifies successful upload
 
 Examples:
   $0                                    # Upload from ./mito_fasta

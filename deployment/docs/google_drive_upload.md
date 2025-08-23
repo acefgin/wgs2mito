@@ -1,158 +1,165 @@
 # Google Drive Upload for Rodent Mitochondrial Sequences
 
-This document explains how to use the Google Drive upload functionality integrated into the `seqGet_aws.sh` pipeline.
+This document explains how to use the Google Drive upload functionality for uploading mitochondrial FASTA sequences directly to Google Drive using OAuth device flow authentication.
 
 ## Overview
 
-The Google Drive upload feature automatically uploads your processed mitochondrial FASTA sequences to a Google Drive folder, making it easy to share and access results from anywhere.
+The Google Drive upload feature uploads your processed mitochondrial FASTA sequences directly to a specified Google Drive folder using the Google Drive API v3. It supports both regular Google Drive folders and Shared Drive folders.
 
 ## Features
 
-- **Automatic Upload**: Seamlessly integrated into the main processing pipeline
-- **Timestamped Folders**: Creates organized folders with timestamps for each run
+- **OAuth Device Flow**: Secure authentication using Google's OAuth 2.0 device flow
+- **Direct API Integration**: Uses Google Drive API v3 directly (no rclone dependency)
+- **Shared Drive Support**: Works with both personal Google Drive and Shared Drives
+- **Flexible Targeting**: Upload to specific folders or root directory
 - **Progress Monitoring**: Real-time upload progress with file-by-file status
 - **Upload Summary**: Generates detailed summary with processing metadata
-- **Verification**: Confirms successful upload by listing remote files
-- **Error Handling**: Retry logic and comprehensive error reporting
-- **Flexible Configuration**: Can be enabled/disabled or automated
+- **Verification**: Confirms successful upload by querying the API
+- **Error Handling**: Comprehensive error reporting and debugging
+- **Resumable Uploads**: Uses resumable upload protocol for reliability
 
 ## Quick Start
 
-### 1. Basic Usage (Integrated)
+### Prerequisites
 
-When running the main pipeline, you'll be prompted to upload results:
+1. **Dependencies**: Install required tools:
+   ```bash
+   sudo apt-get install curl jq
+   ```
+
+2. **OAuth Client**: Ensure you have a `client_secret.json` file with Google OAuth credentials
+
+### Basic Usage
 
 ```bash
-# Run the pipeline normally
-./deployment/scripts/seqGet_aws.sh data/srr_list.txt
-
-# At the end, you'll see:
-# ==================================================
-# GOOGLE DRIVE UPLOAD OPTION
-# ==================================================
-# Would you like to upload the generated FASTA files to Google Drive?
-# Upload to Google Drive? (y/N)
+# Upload to Shared Drive folder
+./deployment/scripts/upload_to_gdrive.sh /path/to/results/mito_fasta --parent FOLDER_ID --shared-drive
 ```
 
-Choose `y` to proceed with upload.
-
-### 2. Standalone Upload
-
-Upload results from a previous run:
+### Command Line Options
 
 ```bash
-# Upload from default location
-./deployment/scripts/upload_to_gdrive.sh
+./deployment/scripts/upload_to_gdrive.sh [FASTA_DIRECTORY] [OPTIONS]
 
-# Upload from custom directory
-./deployment/scripts/upload_to_gdrive.sh /path/to/results/mito_fasta
+Arguments:
+  FASTA_DIRECTORY         Directory containing *_mito_sequences.fasta files
+                         Default: ./mito_fasta
+
+Options:
+  --client-secret PATH    Path to client_secret.json file (default: ./client_secret.json)
+  --parent FOLDER_ID     Google Drive folder ID to upload into (optional)
+  --shared-drive         Use if parent folder is in a Shared Drive
+  --token PATH           Path to cached token file (default: ./token.json)
+  -h, --help             Show help message
 ```
 
 ## Initial Setup
 
-### First-Time Google Drive Configuration
+### OAuth Client Configuration
 
-The first time you use the upload feature, you'll need to configure Google Drive access:
+1. **Create OAuth Client**: 
+   - Go to [Google Cloud Console](https://console.cloud.google.com/)
+   - Create or select a project
+   - Enable Google Drive API
+   - Create OAuth 2.0 credentials (Desktop application)
+   - Download the `client_secret.json` file
 
-1. **Automatic rclone Installation**: The script will install rclone if not present
-2. **Google Drive Authentication**: Follow the interactive configuration:
+2. **Place Client Secret**: Put the `client_secret.json` file in your project directory
+
+### First-Time Authentication
+
+The first time you run the script, it will automatically start the OAuth device flow:
 
 ```
-1. Run: rclone config
-2. Choose 'n' for new remote
-3. Name: rodent_mt_gdrive
-4. Choose 'drive' for Google Drive
-5. Leave client_id and client_secret blank (press Enter)
-6. Choose 'drive' scope (full access for upload)
-7. Leave root_folder_id blank
-8. Choose 'y' for advanced config
-9. Choose 'y' to auto config (opens browser)
-10. Authenticate in browser
-11. Choose 'y' to confirm
-12. Choose 'q' to quit
+=== OAuth Device Authorization ===
+1) Visit: https://www.google.com/device
+2) Enter code: ABC-DEF-GHI
+
+Waiting for approval...
 ```
 
-3. **Browser Authentication**: A browser window will open for Google account authentication
-4. **One-Time Setup**: This configuration is saved and reused for future uploads
+1. **Visit the URL**: Open the provided verification URL in your browser
+2. **Enter Code**: Type the displayed device code
+3. **Authorize**: Sign in to your Google account and grant permissions
+4. **Automatic Save**: The script will automatically save your authentication token
+
+The token is saved to `token.json` and will be reused for future uploads. If the token expires, it will be automatically refreshed.
 
 ## Configuration Options
 
-### Environment Variables
+### File Locations
 
-You can customize the upload behavior using environment variables:
-
-```bash
-# Disable Google Drive upload entirely
-export ENABLE_GOOGLE_DRIVE=false
-./deployment/scripts/seqGet_aws.sh data/srr_list.txt
-
-# Enable automatic upload without prompting
-export AUTO_UPLOAD_GDRIVE=true
-./deployment/scripts/seqGet_aws.sh data/srr_list.txt
-
-# Both options together
-export ENABLE_GOOGLE_DRIVE=true
-export AUTO_UPLOAD_GDRIVE=true
-./deployment/scripts/seqGet_aws.sh data/srr_list.txt
-```
-
-### Script Configuration
-
-Edit the configuration section in `seqGet_aws.sh`:
+Default file locations can be customized:
 
 ```bash
-# Google Drive upload configuration
-ENABLE_GOOGLE_DRIVE="${ENABLE_GOOGLE_DRIVE:-true}"    # Enable/disable feature
-AUTO_UPLOAD_GDRIVE="${AUTO_UPLOAD_GDRIVE:-false}"     # Auto-upload without asking
+# Custom client secret location
+./deployment/scripts/upload_to_gdrive.sh --client-secret /path/to/client_secret.json
+
+# Custom token cache location  
+./deployment/scripts/upload_to_gdrive.sh --token /path/to/token.json
 ```
+
+### Finding Google Drive Folder IDs
+
+To upload to a specific folder, you need its Google Drive folder ID:
+
+1. **From URL**: Open the folder in Google Drive, the ID is in the URL:
+   ```
+   https://drive.google.com/drive/folders/1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5
+   ```
+   The folder ID is: `1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5`
+
+2. **Shared Drives**: For folders in Shared Drives, add the `--shared-drive` flag:
+   ```bash
+   ./deployment/scripts/upload_to_gdrive.sh --parent 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5 --shared-drive
+   ```
 
 ## Upload Process
 
 ### What Gets Uploaded
 
-1. **FASTA Files**: All `*_mito_sequences.fasta` files from successful processing
-2. **Upload Summary**: Detailed metadata about the processing run
-3. **Folder Organization**: Files are placed in timestamped folders
+1. **FASTA Files**: All `*_mito_sequences.fasta` files from the specified directory
+2. **Upload Summary**: Detailed metadata about the upload
 
 ### Upload Structure
 
+Files are uploaded directly to the specified folder (or Google Drive root if no parent specified):
+
 ```
-Google Drive/
-└── rodent_mt_sequences_20241223_143052/
-    ├── upload_summary_20241223_143052.txt
-    ├── SRR123456_mito_sequences.fasta
-    ├── SRR123457_mito_sequences.fasta
-    └── SRR123458_mito_sequences.fasta
+Google Drive/WMGP_mitogenomes/        # Your specified folder
+├── upload_summary_20241223_143052.txt
+├── SRR123456_mito_sequences.fasta
+├── SRR123457_mito_sequences.fasta
+└── SRR123458_mito_sequences.fasta
 ```
+
+**Note**: The script uploads directly to your target folder without creating subfolders.
 
 ### Upload Summary Contents
 
 The upload summary includes:
 - Upload date and time
 - Source directory path
+- Target folder ID
 - List of files with sizes and sequence counts
-- Processing pipeline details
-- AWS S3 source information
 
 Example:
 ```
-Rodent Mitochondrial Sequences Upload Summary
-============================================
+Rodent Mitochondrial Sequences Upload
+====================================
 Upload Date: Mon Dec 23 14:30:52 UTC 2024
-Batch Name: rodent_mt_sequences_20241223_143052
-Source Directory: /pipeline/results/mito_fasta
-Total Files: 3
+Source Directory: /mnt/data/results/mito_fasta
+Total Files: 7
+Target Folder ID: 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5
 
 File List:
-  - SRR123456_mito_sequences.fasta (2.3K, 15 sequences)
-  - SRR123457_mito_sequences.fasta (1.8K, 12 sequences)
-  - SRR123458_mito_sequences.fasta (2.1K, 14 sequences)
-
-Processing Details:
-  - Pipeline: Adaptive Mitochondrial Sequence Extraction (Alignment-Free)
-  - AWS S3 Source: https://registry.opendata.aws/ncbi-sra/
-  - Processing Mode: sam-dump + fasterq-dump fallback
-  - Output Format: FASTA sequences
+  - SRR13735269_mito_sequences.fasta (62.6M, 1543 sequences)
+  - SRR13735268_mito_sequences.fasta (59.8M, 1489 sequences)
+  - SRR13735267_mito_sequences.fasta (120.6M, 2987 sequences)
+  - SRR13735266_mito_sequences.fasta (125M, 3102 sequences)
+  - SRR13735265_mito_sequences.fasta (107.8M, 2675 sequences)
+  - SRR13735264_mito_sequences.fasta (97.6M, 2421 sequences)
+  - SRR13735263_mito_sequences.fasta (532M, 13189 sequences)
 ```
 
 ## Progress Monitoring
@@ -160,174 +167,230 @@ Processing Details:
 During upload, you'll see real-time progress:
 
 ```
-=== GOOGLE DRIVE UPLOAD ===
-● Found 3 FASTA files to upload
+============================================================
+GOOGLE DRIVE UPLOAD FOR RODENT MT SEQUENCES
+============================================================
+ℹ Source directory: /mnt/data/results/mito_fasta
+ℹ Client secret: ./client_secret.json
+ℹ Token file: ./token.json
+ℹ Parent folder: 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5
+ℹ Using Shared Drive support
+ℹ Target: Google Drive folder (timestamped)
+
+--------------------------------------------------
+SETUP
+--------------------------------------------------
+✓ All dependencies available (curl, jq)
+✓ Loaded OAuth client configuration
+✓ Using cached token
+
+--------------------------------------------------
+UPLOAD
+--------------------------------------------------
+ℹ Found 7 FASTA files to upload
 ● Testing Google Drive connection...
-✓ Google Drive connection successful
-● Creating batch directory: rodent_mt_sequences_20241223_143052
-● Uploading summary file...
-✓ Summary file uploaded successfully
-● Uploading 3 FASTA files to Google Drive...
-  Target: Google Drive/rodent_mt_sequences_20241223_143052/
-  ● Uploading: SRR123456_mito_sequences.fasta (2.3K)
-    ✓ Upload successful: SRR123456_mito_sequences.fasta
-  ● Uploading: SRR123457_mito_sequences.fasta (1.8K)
-    ✓ Upload successful: SRR123457_mito_sequences.fasta
-  ● Uploading: SRR123458_mito_sequences.fasta (2.1K)
-    ✓ Upload successful: SRR123458_mito_sequences.fasta
+✓ Connected as: Your Name
+● Verifying parent folder access...
+✓ Parent folder verified: WMGP_mitogenomes
+ℹ Uploading directly to specified parent folder
+● Uploading summary...
+✓ Summary uploaded
+● Uploading FASTA files...
+ℹ Processing 7 files...
+  ● SRR13735269_mito_sequences.fasta (62.6M)
+    ✓ Success
+  ● SRR13735268_mito_sequences.fasta (59.8M)
+    ✓ Success
+  ● SRR13735267_mito_sequences.fasta (120.6M)
+    ✓ Success
 
-=== UPLOAD SUMMARY ===
-✓ Successfully uploaded: 3 files
-ℹ Total data uploaded: 6.2K
-ℹ Google Drive folder: rodent_mt_sequences_20241223_143052
+=== UPLOAD COMPLETE ===
+✓ Successful: 7 files
+ℹ Target folder ID: 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5
 
-● Verifying uploads...
-✓ Verification complete: 4 files found in Google Drive
-
-Files in Google Drive (rodent_mt_sequences_20241223_143052):
-  - upload_summary_20241223_143052.txt (892B)
-  - SRR123456_mito_sequences.fasta (2.3K)
-  - SRR123457_mito_sequences.fasta (1.8K)
-  - SRR123458_mito_sequences.fasta (2.1K)
-
-=== ACCESS INFORMATION ===
-ℹ Your files have been uploaded to Google Drive
-ℹ Folder name: rodent_mt_sequences_20241223_143052
-ℹ To access: Look for the 'rodent_mt_sequences_20241223_143052' folder in your Google Drive
+● Verifying upload...
+✓ Found 8 files in target folder
 ```
 
 ## Troubleshooting
 
 ### Common Issues
 
-#### 1. rclone Not Found
+#### 1. Missing Dependencies
 ```
-⚠ rclone not found. Installing rclone...
+✗ Missing required dependencies: jq
+ℹ Please install: sudo apt-get install jq
 ```
-**Solution**: The script will automatically install rclone. If installation fails, install manually:
+**Solution**: Install the missing dependencies:
 ```bash
-curl https://rclone.org/install.sh | sudo bash
+sudo apt-get install curl jq
 ```
 
-#### 2. Google Drive Authentication Failed
+#### 2. Authentication Issues
 ```
-✗ Cannot connect to Google Drive. Please check your configuration.
+✗ Cannot access parent folder: File not found
 ```
 **Solutions**:
-- Re-run the configuration: `rclone config`
-- Reconnect the remote: `rclone config reconnect rodent_mt_gdrive:`
-- Check your internet connection
+- Verify the folder ID is correct
+- Check if you have access to this folder
+- For Shared Drive folders, add `--shared-drive` flag
+- Try without `--parent` to upload to your root Drive folder
 
-#### 3. Upload Fails
+#### 3. OAuth Authentication Failed
 ```
-✗ Upload failed: SRR123456_mito_sequences.fasta
+✗ Authorization failed: invalid_grant
+```
+**Solutions**:
+- Delete the token file: `rm token.json`
+- Re-run the script to start fresh authentication
+- Ensure your system clock is accurate
+
+#### 4. Upload Fails
+```
+✗ Upload failed for: SRR123456_mito_sequences.fasta
+Debug: Response: {"error": {"code": 403, "message": "Insufficient Permission"}}
 ```
 **Solutions**:
 - Check available Google Drive storage space
-- Verify internet connectivity
-- The script automatically retries 3 times with 10 low-level retries
+- Verify you have write permissions to the target folder
+- For Shared Drives, ensure you have the correct permissions
 
-#### 4. No FASTA Files Found
+#### 5. No FASTA Files Found
 ```
-⚠ No FASTA files found in /path/to/mito_fasta
+✗ No FASTA files (*_mito_sequences.fasta) found in /path/to/mito_fasta
 ```
 **Solutions**:
-- Verify the directory path
-- Ensure the main pipeline completed successfully
+- Verify the directory path exists
 - Check that files are named `*_mito_sequences.fasta`
+- Ensure the directory contains the expected files
 
-### Manual Configuration
+### Manual Token Reset
 
-If automatic configuration fails, configure rclone manually:
+If authentication issues persist, manually reset the token:
 
 ```bash
-# Start rclone configuration
-rclone config
+# Remove existing token
+rm token.json
 
-# Follow prompts to create new remote named "rodent_mt_gdrive"
-# Choose "drive" for Google Drive
-# Use default settings and authenticate via browser
+# Re-run script for fresh authentication
+./deployment/scripts/upload_to_gdrive.sh
+
+# The script will automatically start OAuth device flow
 ```
 
 ### Testing Connection
 
-Test your Google Drive connection:
+Test your Google Drive connection and permissions:
 
 ```bash
-# List remotes
-rclone listremotes
+# Test basic connection (requires token.json)
+curl -s -H "Authorization: Bearer $(jq -r .token token.json)" \
+  "https://www.googleapis.com/drive/v3/about?fields=user"
 
-# Test connection
-rclone lsd rodent_mt_gdrive: --max-depth 1
-
-# List existing uploads
-rclone ls rodent_mt_gdrive: | grep "rodent_mt_sequences"
+# Test folder access (replace FOLDER_ID)
+curl -s -H "Authorization: Bearer $(jq -r .token token.json)" \
+  "https://www.googleapis.com/drive/v3/files/FOLDER_ID?supportsAllDrives=true"
 ```
 
 ## Advanced Usage
-
-### Custom Remote Name
-
-To use a different remote name, modify the scripts:
-
-```bash
-# In seqGet_aws.sh and upload_to_gdrive.sh
-GDRIVE_REMOTE="your_custom_remote_name"
-```
 
 ### Batch Processing Multiple Directories
 
 Upload multiple result directories:
 
 ```bash
-# Upload multiple directories
+# Upload multiple directories to the same parent folder
 for dir in /path/to/results_*/mito_fasta; do
     echo "Uploading $dir..."
-    ./deployment/scripts/upload_to_gdrive.sh "$dir"
+    ./deployment/scripts/upload_to_gdrive.sh "$dir" --parent FOLDER_ID --shared-drive
 done
 ```
 
-### Integration with Other Pipelines
+### Custom Authentication Files
 
-The upload functions can be sourced and used in other scripts:
+Use different OAuth configurations:
 
 ```bash
-# Source the functions
-source deployment/scripts/seqGet_aws.sh
+# Different client secret for different projects
+./deployment/scripts/upload_to_gdrive.sh \
+  --client-secret /path/to/project1_client_secret.json \
+  --token /path/to/project1_token.json
 
-# Call upload function directly
-upload_to_google_drive "/path/to/fasta/files"
+# Different configuration for different users
+./deployment/scripts/upload_to_gdrive.sh \
+  --client-secret /path/to/client_secret.json \
+  --token /home/user2/.gdrive_token.json
+```
+
+### Automation Examples
+
+```bash
+#!/bin/bash
+# Automated upload script
+
+PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
+RESULTS_DIR="/mnt/data/results/mito_fasta"
+
+# Check if results exist
+if [ -d "$RESULTS_DIR" ]; then
+    echo "Starting automated upload..."
+    ./deployment/scripts/upload_to_gdrive.sh \
+        "$RESULTS_DIR" \
+        --parent "$PARENT_FOLDER" \
+        --shared-drive
+    echo "Upload completed"
+else
+    echo "Results directory not found: $RESULTS_DIR"
+    exit 1
+fi
 ```
 
 ## Security Considerations
 
-- **Authentication**: Uses OAuth2 for secure Google Drive access
-- **Permissions**: Only requires drive scope (read/write access to your Google Drive)
-- **Data Privacy**: Files are uploaded to your personal Google Drive account
-- **Access Control**: You control sharing permissions in Google Drive
+- **OAuth 2.0 Device Flow**: Uses secure OAuth 2.0 device flow for authentication
+- **Limited Scope**: Only requests `drive.file` scope (access to files created by the app)
+- **Token Security**: Tokens are stored locally and automatically refreshed
+- **No Password Storage**: No passwords or long-term credentials stored
+- **HTTPS Only**: All API communications use HTTPS encryption
 
 ## Best Practices
 
-1. **Regular Cleanup**: Periodically clean up old upload folders in Google Drive
-2. **Backup Strategy**: Keep local copies as backup; Google Drive serves as convenient access
-3. **Naming Convention**: Use descriptive folder names for easy identification
-4. **Storage Monitoring**: Monitor Google Drive storage usage for large datasets
-5. **Access Management**: Use Google Drive sharing features for collaboration
+1. **Token Management**: Keep `token.json` secure and don't share it
+2. **Folder Organization**: Use descriptive folder names for easy identification
+3. **Storage Monitoring**: Monitor Google Drive storage usage for large datasets
+4. **Access Control**: Use Google Drive sharing features for collaboration
+5. **Regular Cleanup**: Periodically clean up old uploaded files
 
-## Support
+## Performance Tips
 
-For issues with Google Drive upload functionality:
+1. **Network Connection**: Ensure stable, high-speed internet for large file uploads
+2. **File Size**: Large files use resumable uploads automatically
+3. **Rate Limiting**: Script includes delays to avoid API rate limits
+4. **Parallel Uploads**: Files are uploaded sequentially to avoid overwhelming the API
 
-1. **Check Logs**: Review the success and error logs for detailed information
-2. **Test rclone**: Verify rclone configuration works independently
-3. **Network Issues**: Ensure stable internet connection for uploads
-4. **Permission Issues**: Verify Google Drive has sufficient storage space
+## Integration Examples
 
-## Future Enhancements
+### With CI/CD Pipelines
 
-Potential improvements for future versions:
-- Integration with Google Drive API for direct folder targeting
-- Compression options for large datasets
-- Resume capability for interrupted uploads
-- Integration with Google Colab for analysis
-- Automatic sharing link generation
+```bash
+# In your CI/CD script
+if [ "$UPLOAD_TO_GDRIVE" = "true" ]; then
+    ./deployment/scripts/upload_to_gdrive.sh \
+        "${RESULTS_DIR}" \
+        --parent "${GDRIVE_FOLDER_ID}" \
+        --shared-drive \
+        --client-secret "${CLIENT_SECRET_PATH}" \
+        --token "${TOKEN_PATH}"
+fi
+```
+
+### With Workflow Automation
+
+```bash
+# In a workflow script
+./run_analysis.sh
+if [ $? -eq 0 ]; then
+    echo "Analysis complete, uploading results..."
+    ./deployment/scripts/upload_to_gdrive.sh ./results/mito_fasta
+fi
+```
