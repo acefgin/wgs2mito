@@ -1,176 +1,66 @@
-# Docker Compose Configuration for Mitochondrial Sequence Extraction Pipeline (Alignment-Free)
-# 
-# Provides multiple deployment scenarios:
-# 1. Local development and testing
-# 2. Production deployment with monitoring
-# 3. Distributed processing across multiple containers
-# 
-# Note: Using Docker Compose v2 format (version field not required)
+version: '3.8'
 
 services:
-  # Main pipeline service
   mito-pipeline:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-      args:
-        - BUILD_DATE=${BUILD_DATE:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}
     image: mito-pipeline-aws:latest
-    container_name: mito-pipeline-main
+    container_name: mito-pipeline-aws
     
-    # Resource limits (adjust based on your needs)
-    deploy:
-      resources:
-        limits:
-          cpus: '8.0'
-          memory: 16G
-        reservations:
-          cpus: '4.0'
-          memory: 8G
-    
-    # Environment variables
+    # Environment variables for pipeline configuration
     environment:
-      - PARALLEL_JOBS=${PARALLEL_JOBS:-8}
-      - THREADS_PER_JOB=${THREADS_PER_JOB:-1}
+      # Parallel processing
+      - PARALLEL_JOBS=4
+      - THREADS_PER_JOB=2
+      
+      # Google Drive configuration
+      - ENABLE_GOOGLE_DRIVE=true
+      - AUTO_UPLOAD_GDRIVE=false
+      - GDRIVE_PARENT_FOLDER=${GDRIVE_PARENT_FOLDER:-}
+      - GDRIVE_SHARED_DRIVE=${GDRIVE_SHARED_DRIVE:-false}
+      
+      # AWS configuration
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
-      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN}
-      - S3_BACKUP_BUCKET=${S3_BACKUP_BUCKET}
-      - ENABLE_MONITORING=true
-      - TMPDIR=/mnt/data1/tmp
-      - TMP=/mnt/data1/tmp
-      - TEMP=/mnt/data1/tmp
-      - SRA_DISABLE_CACHE=1
-      - VDB_CONFIG_NO_USER_SETTINGS=1
-      - NCBI_SETTINGS=""
     
     # Volume mounts
     volumes:
-      - ./data:/data:ro                    # Input data (SRR lists)
-      - ./results:/pipeline/results:rw     # Output results
-      - ../../reference:/pipeline/reference_source:ro # Reference genomes (read-only source)
-      - /tmp:/tmp:rw                       # Temporary files (small cache only)
-      - /mnt/data1:/mnt/data1:rw           # Large storage for temporary files
-      - pipeline-logs:/pipeline/logs:rw    # Persistent logs
+      # Data directories
+      - ${DATA_DIR:-./data}:/pipeline/data:ro
+      - ${RESULTS_DIR:-./results}:/pipeline/results
+      - ${MOUNT_DATA:-/mnt/data}:/mnt/data
+      
+      # Google Drive configuration
+      - ${CLIENT_SECRET_PATH:-./config/client_secret.json}:/pipeline/config/client_secret.json:ro
+      - ${TOKEN_CACHE_DIR:-./config/tokens}:/pipeline/config/tokens
     
-    # Network configuration
-    networks:
-      - pipeline-network
+    # Interactive mode for OAuth authentication
+    stdin_open: true
+    tty: true
     
-    # Port exposure for monitoring
-    ports:
-      - "8080:8080"  # Monitoring dashboard
+    # Resource limits (adjust based on your system)
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+          cpus: '4.0'
+        reservations:
+          memory: 2G
+          cpus: '1.0'
     
-    # Health check
-    healthcheck:
-      test: ["CMD", "/pipeline/scripts/container_healthcheck.sh"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
-    
-    # Restart policy
-    restart: unless-stopped
-    
-    # Command (override for different modes)
-    command: ["interactive"]
+    # Command to run (can be overridden)
+    command: ["/pipeline/data/srr_list.txt"]
 
-  # Monitoring service
-  monitor:
+  # Optional: Monitoring service
+  monitoring:
     image: mito-pipeline-aws:latest
     container_name: mito-pipeline-monitor
-    depends_on:
-      - mito-pipeline
-    
-    environment:
-      - MONITOR_TARGET=mito-pipeline
-    
+    command: ["/pipeline/scripts/monitor_container.sh"]
     volumes:
-      - pipeline-logs:/pipeline/logs:ro
-      - ./monitoring:/monitoring:rw
-    
-    networks:
-      - pipeline-network
-    
+      - ${RESULTS_DIR:-./results}:/pipeline/results:ro
     ports:
-      - "3000:3000"  # Grafana-style dashboard
-    
-    command: ["monitor"]
-    restart: unless-stopped
-
-  # Worker services for distributed processing
-  worker-1:
-    image: mito-pipeline-aws:latest
-    container_name: mito-pipeline-worker-1
-    
-    deploy:
-      resources:
-        limits:
-          cpus: '4.0'
-          memory: 8G
-    
-    environment:
-      - PARALLEL_JOBS=2
-      - THREADS_PER_JOB=2
-      - WORKER_ID=1
-      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
-    
-    volumes:
-      - ./data:/data:ro
-      - ./results/worker-1:/pipeline/results:rw
-      - pipeline-logs:/pipeline/logs:rw
-    
-    networks:
-      - pipeline-network
-    
+      - "8080:8080"
     profiles:
-      - distributed
-    
-    command: ["process", "/data/worker-1-srr-list.txt"]
-
-  worker-2:
-    image: mito-pipeline-aws:latest
-    container_name: mito-pipeline-worker-2
-    
-    deploy:
-      resources:
-        limits:
-          cpus: '4.0'
-          memory: 8G
-    
-    environment:
-      - PARALLEL_JOBS=2
-      - THREADS_PER_JOB=2
-      - WORKER_ID=2
-      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
-    
-    volumes:
-      - ./data:/data:ro
-      - ./results/worker-2:/pipeline/results:rw
-      - pipeline-logs:/pipeline/logs:rw
-    
-    networks:
-      - pipeline-network
-    
-    profiles:
-      - distributed
-    
-    command: ["process", "/data/worker-2-srr-list.txt"]
-
-# Named volumes for persistent data
-volumes:
-  pipeline-logs:
-    driver: local
-
-# Network configuration
-networks:
-  pipeline-network:
-    driver: bridge
-    ipam:
-      config:
-        - subnet: 172.20.0.0/16
+      - monitoring

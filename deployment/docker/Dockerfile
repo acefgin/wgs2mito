@@ -1,10 +1,16 @@
 # Multi-stage Dockerfile for AWS-Optimized Mitochondrial Pipeline
 # 
 # This container includes all bioinformatics tools, AWS optimizations,
-# and the parallel processing pipeline for high-performance deployment.
+# Google Drive upload capability via OAuth, and the parallel processing 
+# pipeline for high-performance deployment.
 #
 # Build with: docker build -t mito-pipeline-aws .
 # Run with: docker run --rm -v $(pwd)/data:/data mito-pipeline-aws
+#
+# Google Drive setup:
+# 1. Mount OAuth credentials: -v /path/to/client_secret.json:/pipeline/config/client_secret.json
+# 2. Mount token cache: -v /path/to/tokens:/pipeline/config/tokens
+# 3. Set environment variables: -e GDRIVE_PARENT_FOLDER="folder_id" -e GDRIVE_SHARED_DRIVE=true
 
 # Stage 1: Build environment with all tools
 FROM ghcr.io/mamba-org/micromamba:latest AS builder
@@ -86,11 +92,12 @@ ENV CONDA_DEFAULT_ENV=base
 
 # Create working directories (updated for alignment-free mode)
 WORKDIR /pipeline
-RUN mkdir -p /pipeline/{data,results,reference,scripts,logs} && \
+RUN mkdir -p /pipeline/{data,results,reference,scripts,logs,config} && \
     mkdir -p /pipeline/results/{bam,mito_fasta,logs,temp}
 
 # Copy pipeline scripts (relative paths from deployment directory)
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_aws.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/upload_to_gdrive.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/container_entrypoint.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/monitor_container.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/benchmark_container.sh /pipeline/scripts/
@@ -128,6 +135,13 @@ ENV SRA_DISABLE_CACHE=1
 ENV NCBI_SETTINGS=""
 ENV VDB_CONFIG_NO_USER_SETTINGS=1
 ENV FAST_STORAGE_PATH="/pipeline/results"
+
+# Google Drive upload configuration
+ENV ENABLE_GOOGLE_DRIVE=true
+ENV AUTO_UPLOAD_GDRIVE=false
+ENV GDRIVE_SCRIPT_PATH="/pipeline/scripts/upload_to_gdrive.sh"
+ENV GDRIVE_PARENT_FOLDER=""
+ENV GDRIVE_SHARED_DRIVE=false
 
 # Expose port for monitoring (if needed)
 EXPOSE 8080
