@@ -503,7 +503,7 @@ EOF
     
     # Verify uploads
     if [[ -n "$upload_folder_id" ]]; then
-        echo -e "\n${PROCESSING_SYMBOL} Verifying upload..."
+    echo -e "\n${PROCESSING_SYMBOL} Verifying upload..."
         local supports_param=""
         if [[ "$SHARED_DRIVE" == "true" ]]; then
             supports_param="&supportsAllDrives=true"

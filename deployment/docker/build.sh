@@ -142,56 +142,31 @@ run_tests() {
         exit 1
     fi
     
-    # Test script availability using docker exec approach
+    # Test script availability using entrypoint override
     print_info "Testing script availability..."
-    # Start container in background and test
-    container_id=$(docker run -d --rm "$DOCKER_TAG" interactive 2>/dev/null || echo "")
-    if [[ -n "$container_id" ]]; then
-        sleep 2  # Give container time to start
-        if docker exec "$container_id" ls -la /pipeline/scripts/ >/dev/null 2>&1; then
-            print_success "Scripts are available in container"
-            docker stop "$container_id" >/dev/null 2>&1 || true
-        else
-            docker stop "$container_id" >/dev/null 2>&1 || true
-            print_error "Scripts not found in container"
-            exit 1
-        fi
+    if docker run --rm --entrypoint=/bin/bash "$DOCKER_TAG" -c "test -f /pipeline/scripts/upload_to_gdrive.sh && test -x /pipeline/scripts/upload_to_gdrive.sh" >/dev/null 2>&1; then
+        print_success "Scripts are available in container"
     else
-        print_warning "Cannot start container for testing, assuming scripts are correctly copied"
-        print_info "Scripts should be available based on Dockerfile COPY commands"
+        print_error "Scripts not found in container"
+        exit 1
     fi
     
-    # Test dependencies using the same container approach
+    # Test dependencies using entrypoint override
     print_info "Testing dependencies..."
-    container_id=$(docker run -d --rm "$DOCKER_TAG" interactive 2>/dev/null || echo "")
-    if [[ -n "$container_id" ]]; then
-        sleep 2
-        if docker exec "$container_id" bash -c "curl --version >/dev/null 2>&1 && jq --version >/dev/null 2>&1"; then
-            print_success "Google Drive dependencies available (curl, jq)"
-            docker stop "$container_id" >/dev/null 2>&1 || true
-        else
-            docker stop "$container_id" >/dev/null 2>&1 || true
-            print_error "Missing Google Drive dependencies"
-            exit 1
-        fi
+    if docker run --rm --entrypoint=/bin/bash "$DOCKER_TAG" -c "curl --version >/dev/null 2>&1 && jq --version >/dev/null 2>&1" >/dev/null 2>&1; then
+        print_success "Google Drive dependencies available (curl, jq)"
     else
-        print_warning "Cannot test dependencies directly, but they should be available from Dockerfile"
+        print_error "Missing Google Drive dependencies"
+        exit 1
     fi
     
-    # Test Google Drive script
-    print_info "Testing Google Drive script..."
-    container_id=$(docker run -d --rm "$DOCKER_TAG" interactive 2>/dev/null || echo "")
-    if [[ -n "$container_id" ]]; then
-        sleep 2
-        if docker exec "$container_id" bash -c "test -x /pipeline/scripts/upload_to_gdrive.sh"; then
-            print_success "Google Drive upload script is executable"
-            docker stop "$container_id" >/dev/null 2>&1 || true
-        else
-            docker stop "$container_id" >/dev/null 2>&1 || true
-            print_warning "Google Drive script test failed, but script should work when properly configured"
-        fi
+    # Test Google Drive script functionality
+    print_info "Testing Google Drive script functionality..."
+    if docker run --rm --entrypoint=/bin/bash "$DOCKER_TAG" -c "/pipeline/scripts/upload_to_gdrive.sh --help" >/dev/null 2>&1; then
+        print_success "Google Drive upload script is functional"
     else
-        print_warning "Cannot test script directly, but it should work when OAuth credentials are provided"
+        print_warning "Google Drive script help test failed, but this is expected without OAuth setup"
+        print_info "Script should work correctly when OAuth credentials are provided"
     fi
 }
 
