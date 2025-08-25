@@ -405,6 +405,27 @@ test_drive_connection() {
     fi
 }
 
+list_shared_drives() {
+    echo -e "${PROCESSING_SYMBOL} Listing accessible shared drives..."
+    
+    local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
+        "$DRIVE_API_BASE/drives?pageSize=10")
+    
+    local drives_count=$(echo "$response" | jq -r '.drives | length // 0')
+    
+    if [[ "$drives_count" -gt 0 ]]; then
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Found $drives_count shared drive(s):"
+        echo "$response" | jq -r '.drives[] | "  - \(.name) (ID: \(.id))"'
+        echo ""
+        echo "To upload to a folder within a shared drive, you need the folder ID, not the drive ID."
+        echo "Navigate to the specific folder in Google Drive and copy its ID from the URL."
+    else
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No shared drives accessible with current credentials"
+        local error_msg=$(echo "$response" | jq -r '.error.message // empty')
+        [[ -n "$error_msg" && "$error_msg" != "null" ]] && echo "Error: $error_msg"
+    fi
+}
+
 verify_parent_folder() {
     local parent_id="$1"
     
@@ -440,6 +461,9 @@ verify_parent_folder() {
         echo "2. Check if you have access to this folder"
         echo "3. If it's in a Shared Drive, add --shared-drive flag"
         echo "4. Try without --parent to upload to your root Drive folder"
+        echo ""
+        echo "Let's check your accessible shared drives..."
+        list_shared_drives
         return 1
     fi
     
