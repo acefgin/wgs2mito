@@ -421,8 +421,12 @@ verify_parent_folder() {
         supports_param="?fields=id,name,mimeType,parents,capabilities"
     fi
     
+    echo -e "${GRAY}Debug: API URL: $DRIVE_API_BASE/files/$parent_id$supports_param${NC}" >&2
+    
     local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
         "$DRIVE_API_BASE/files/$parent_id$supports_param")
+    
+    echo -e "${GRAY}Debug: API Response: $response${NC}" >&2
     
     local folder_name=$(echo "$response" | jq -r '.name // empty')
     local mime_type=$(echo "$response" | jq -r '.mimeType // empty')
