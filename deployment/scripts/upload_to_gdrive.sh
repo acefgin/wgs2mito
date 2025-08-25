@@ -29,7 +29,7 @@ DEVICE_AUTH_URL="https://oauth2.googleapis.com/device/code"
 TOKEN_URL="https://oauth2.googleapis.com/token"
 DRIVE_API_BASE="https://www.googleapis.com/drive/v3"
 UPLOAD_API_BASE="https://www.googleapis.com/upload/drive/v3"
-SCOPES="https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file"
+SCOPES="https://www.googleapis.com/auth/drive.file"
 
 # Colors and symbols (simplified)
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
@@ -406,24 +406,9 @@ test_drive_connection() {
 }
 
 list_shared_drives() {
-    echo -e "${PROCESSING_SYMBOL} Listing accessible shared drives..."
-    
-    local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
-        "$DRIVE_API_BASE/drives?pageSize=10")
-    
-    local drives_count=$(echo "$response" | jq -r '.drives | length // 0')
-    
-    if [[ "$drives_count" -gt 0 ]]; then
-        echo -e "${BLUE}${INFO_SYMBOL}${NC} Found $drives_count shared drive(s):"
-        echo "$response" | jq -r '.drives[] | "  - \(.name) (ID: \(.id))"'
-        echo ""
-        echo "To upload to a folder within a shared drive, you need the folder ID, not the drive ID."
-        echo "Navigate to the specific folder in Google Drive and copy its ID from the URL."
-    else
-        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No shared drives accessible with current credentials"
-        local error_msg=$(echo "$response" | jq -r '.error.message // empty')
-        [[ -n "$error_msg" && "$error_msg" != "null" ]] && echo "Error: $error_msg"
-    fi
+    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Shared drive listing requires broader permissions than drive.file scope"
+    echo "Since your Python script works, the folder ID should be correct."
+    echo "The issue is likely that your token was created before shared drive support was added."
 }
 
 verify_parent_folder() {
