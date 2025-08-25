@@ -1,6 +1,6 @@
 # Docker Deployment for Mito Pipeline AWS
 
-This directory contains Docker configuration files for the AWS-optimized mitochondrial sequence extraction pipeline with integrated Google Drive upload functionality.
+This directory contains Docker configuration files for the AWS-optimized mitochondrial sequence extraction pipeline with alignment-free and alignment-based processing modes, plus integrated Google Drive upload functionality.
 
 ## 🚀 Quick Start
 
@@ -109,12 +109,34 @@ docker-compose run mito-pipeline bash
 # Using docker-compose
 docker-compose up mito-pipeline
 
-# Using docker directly
+# Using docker directly (default alignment mode)
 docker run -it --rm \
   -v $(pwd)/data:/pipeline/data \
   -v $(pwd)/results:/pipeline/results \
   -v $(pwd)/config/client_secret.json:/pipeline/config/client_secret.json \
   -v $(pwd)/config/tokens:/pipeline/config/tokens \
+  -e GDRIVE_PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5" \
+  -e GDRIVE_SHARED_DRIVE=true \
+  mito-pipeline-aws
+
+# Using docker with specific subspecies reference
+docker run -it --rm \
+  -v $(pwd)/data:/pipeline/data \
+  -v $(pwd)/results:/pipeline/results \
+  -v $(pwd)/config/client_secret.json:/pipeline/config/client_secret.json \
+  -v $(pwd)/config/tokens:/pipeline/config/tokens \
+  -e SUBSPECIES_REF=castaneus \
+  -e GDRIVE_PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5" \
+  -e GDRIVE_SHARED_DRIVE=true \
+  mito-pipeline-aws
+
+# Using docker with legacy alignment-free mode
+docker run -it --rm \
+  -v $(pwd)/data:/pipeline/data \
+  -v $(pwd)/results:/pipeline/results \
+  -v $(pwd)/config/client_secret.json:/pipeline/config/client_secret.json \
+  -v $(pwd)/config/tokens:/pipeline/config/tokens \
+  -e ENABLE_ALIGNMENT_MODE=false \
   -e GDRIVE_PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5" \
   -e GDRIVE_SHARED_DRIVE=true \
   mito-pipeline-aws:latest \

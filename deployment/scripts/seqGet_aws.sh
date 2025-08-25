@@ -69,7 +69,7 @@ mkdir -p "$TMPDIR"/{samtools,sra,parallel,monitor}
 echo "Created organized temporary directories in: $TMPDIR"
 
 # Pipeline configuration
-DEFAULT_SRR_LIST="../data/srr_list.txt"
+DEFAULT_ACCESSION_LIST="../data/accession_lst.txt"
 THREADS=4  # Number of threads for alignment
 CONSENSUS_ORGANISM="Mus musculus"
 CONSENSUS_SEQUENCE_ID="NC_005089.1"
@@ -78,6 +78,13 @@ CONSENSUS_SEQUENCE_ID="NC_005089.1"
 USE_COLORS=true  # Set to false to disable color output
 PROGRESS_UPDATE_INTERVAL=5  # Seconds between progress updates
 USE_UNICODE=true  # Set to false to disable unicode symbols
+
+# Alignment mode configuration
+ENABLE_ALIGNMENT_MODE="${ENABLE_ALIGNMENT_MODE:-true}"  # Set to false to disable alignment-based filtering
+ALIGNMENT_MODE="${ALIGNMENT_MODE:-adaptive}"  # streaming, adaptive
+SUBSPECIES_REF="${SUBSPECIES_REF:-auto}"  # auto, musculus, castaneus, domesticus
+PREFERRED_ALIGNER="${PREFERRED_ALIGNER:-minimap2}"  # minimap2, bwa
+ENABLE_SUBSPECIES_DETECTION="${ENABLE_SUBSPECIES_DETECTION:-true}"  # Auto-detect subspecies from metadata
 
 # Google Drive upload configuration
 ENABLE_GOOGLE_DRIVE="${ENABLE_GOOGLE_DRIVE:-true}"  # Set to false to disable Google Drive upload feature
@@ -142,6 +149,41 @@ print_section() {
     echo -e "\n${CYAN}$border${NC}"
     echo -e "${CYAN}$title${NC}"
     echo -e "${CYAN}$border${NC}"
+}
+
+# Subspecies reference selection function
+select_subspecies_reference() {
+    local srr="$1"
+    
+    if [[ "$SUBSPECIES_REF" == "auto" && "$ENABLE_SUBSPECIES_DETECTION" == "true" ]]; then
+        # Try to detect subspecies from SRA metadata or sample name
+        # This is a simplified detection - can be enhanced with actual SRA metadata parsing
+        case "$srr" in
+            *musculus*|*MUSCULUS*) echo "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" ;;
+            *castaneus*|*CASTANEUS*) echo "/pipeline/reference/NC_012387.1 M.m.castaneus.fasta" ;;
+            *domesticus*|*DOMESTICUS*) echo "/pipeline/reference/NC_006914.1 M.m.domesticus.fasta" ;;
+            *) echo "$REF" ;;  # Fallback to default reference
+        esac
+    else
+        case "$SUBSPECIES_REF" in
+            "musculus") echo "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" ;;
+            "castaneus") echo "/pipeline/reference/NC_012387.1 M.m.castaneus.fasta" ;;
+            "domesticus") echo "/pipeline/reference/NC_006914.1 M.m.domesticus.fasta" ;;
+            "auto") echo "$REF" ;;  # Fallback to default
+            *) echo "$REF" ;;  # Use default reference for any other value
+        esac
+    fi
+}
+
+# Get mitochondrial region name from reference file
+get_mt_region_name() {
+    local ref_file="$1"
+    if [[ -f "$ref_file" ]]; then
+        # Extract the actual chromosome/contig name from reference
+        grep "^>" "$ref_file" | head -1 | sed 's/^>//' | cut -d' ' -f1
+    else
+        echo "chrM"  # Default fallback
+    fi
 }
 
 # Initialize colors and symbols FIRST
@@ -484,8 +526,22 @@ check_tool_availability() {
     done
     
     if [[ "$aligner_found" == false ]]; then
-        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} ${YELLOW}No aligner found (running in alignment-free mode)${NC}"
-        log_warning "No aligner available - running in alignment-free mode"
+        if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+            echo -e "  ${RED}${ERROR_SYMBOL}${NC} ${RED}No aligner found but alignment mode is enabled!${NC}"
+            echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} ${YELLOW}Disabling alignment mode automatically${NC}"
+            ENABLE_ALIGNMENT_MODE="false"
+            log_warning "No aligner available - disabling alignment mode"
+        else
+            echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} ${YELLOW}No aligner found (running in alignment-free mode)${NC}"
+            log_warning "No aligner available - running in alignment-free mode"
+        fi
+    else
+        if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+            echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} ${GREEN}Alignment mode enabled with $(echo "${aligners[@]}" | tr ' ' '/')${NC}"
+            echo -e "  ${CYAN}Preferred aligner:${NC} ${BOLD}$PREFERRED_ALIGNER${NC}"
+            echo -e "  ${CYAN}Alignment mode:${NC} ${BOLD}$ALIGNMENT_MODE${NC}"
+            echo -e "  ${CYAN}Subspecies reference:${NC} ${BOLD}$SUBSPECIES_REF${NC}"
+        fi
     fi
     
     echo ""
@@ -524,10 +580,20 @@ log_warning() { _log "WARNING" "$1" "${2:-}"; }
 # Initialize log files
 echo "Processing started at $(date)" > "$ERROR_LOG"
 echo "Processing started at $(date)" > "$SUCCESS_LOG"
-echo "Using alignment-free mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
-echo "  - Try sam-dump --aligned-region if SRA alignments available (preserves original alignments)" >> "$SUCCESS_LOG"
-echo "  - Fallback to streaming fasterq-dump for FASTA extraction (no local cache)" >> "$SUCCESS_LOG"
-echo "  - Creates BAM files for pipeline compatibility, no VCF files (alignment-free)" >> "$SUCCESS_LOG"
+if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+    echo "Using alignment-based mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
+    echo "  - Alignment mode: $ALIGNMENT_MODE" >> "$SUCCESS_LOG"
+    echo "  - Preferred aligner: $PREFERRED_ALIGNER" >> "$SUCCESS_LOG"
+    echo "  - Subspecies reference: $SUBSPECIES_REF" >> "$SUCCESS_LOG"
+    echo "  - Stream fasterq-dump -> align to subspecies reference -> extract MT reads" >> "$SUCCESS_LOG"
+    echo "  - Fallback to sam-dump --aligned-region + realignment if available" >> "$SUCCESS_LOG"
+    echo "  - Creates aligned BAM files for variant calling compatibility" >> "$SUCCESS_LOG"
+else
+    echo "Using alignment-free mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
+    echo "  - Try sam-dump --aligned-region if SRA alignments available (preserves original alignments)" >> "$SUCCESS_LOG"
+    echo "  - Fallback to streaming fasterq-dump for FASTA extraction (no local cache)" >> "$SUCCESS_LOG"
+    echo "  - Creates BAM files for pipeline compatibility, no VCF files (alignment-free)" >> "$SUCCESS_LOG"
+fi
 echo "  - Output: {SRR}_mito_sequences.fasta for all mitochondrial sequences" >> "$SUCCESS_LOG"
 echo "  - AWS S3 optimization from: https://registry.opendata.aws/ncbi-sra/" >> "$SUCCESS_LOG"
 
@@ -578,38 +644,13 @@ check_sra_alignments() {
         return 1
     fi
     
-    # # Method 1: Try vdb-dump to check if alignment table exists
-    # if [[ "${TOOLS_AVAILABLE[vdb-dump]:-false}" == "true" ]]; then
-    #     echo "  Checking alignment table with vdb-dump..."
-    #     if vdb-dump --info "$srr" 2>/dev/null | grep -q "table:ALIGNMENT\|table:PRIMARY_ALIGNMENT"; then
-    #         echo "  SRA alignments detected for $srr (alignment table found)"
-    #         return 0
-    #     fi
-    # fi
-    
-    # # Method 2: Try sra-stat if available (but don't rely on it completely)
-    # if command -v sra-stat >/dev/null 2>&1; then
-    #     echo "  Checking with sra-stat..."
-    #     local stat_output
-    #     if stat_output=$(sra-stat --meta "$srr" 2>/dev/null); then
-    #         if echo "$stat_output" | grep -q "aligned\|alignment\|ALIGNMENT"; then
-    #             echo "  SRA alignments detected for $srr (sra-stat indicates alignments)"
-    #             return 0
-    #         fi
-    #     fi
-    # fi
-    
-    # Method 3: Check if sam-dump header extraction works (fast test)
+    # Check if sam-dump header extraction works (fast test)
     echo "  Testing sam-dump header extraction..."
     if timeout 10 sam-dump --header "$srr" 2>/dev/null | head -10 | grep -q "@SQ\|@HD"; then
         echo "  SRA alignments detected for $srr (sam-dump header works)"
         return 0
     fi
-    
-    # Method 4: For these specific SRRs, assume they have alignments if sam-dump is available
-    # This is based on your observation that the simple script works
-    echo "  Assuming alignments available (will test during extraction)"
-    echo "  SRA alignments assumed available for $srr"
+
     return 0
 }
 
@@ -663,8 +704,98 @@ extract_mito_with_sam_dump() {
     return 1
 }
 
-# Function to extract MT sequences using streaming fasterq-dump (no alignment, just FASTA output)
-extract_mito_with_fastq() {
+# Function to extract MT reads using minimap2 streaming alignment
+extract_mito_with_minimap2_streaming() {
+    local srr="$1"
+    local subspecies_ref=$(select_subspecies_reference "$srr")
+    
+    echo "  Using minimap2 streaming alignment (no index required)..."
+    echo "  Reference: $(basename "$subspecies_ref")"
+    
+    # Check if minimap2 is available
+    local minimap2_available="${TOOL_minimap2_AVAILABLE:-false}"
+    if [[ "$minimap2_available" != "true" ]]; then
+        log_error "$srr" "minimap2 missing" "minimap2 command not found"
+        return 1
+    fi
+    
+    # Check if subspecies reference exists
+    if [[ ! -f "$subspecies_ref" ]]; then
+        echo "  Warning: Subspecies reference not found: $subspecies_ref"
+        echo "  Falling back to default reference: $REF"
+        subspecies_ref="$REF"
+    fi
+    
+    # Use mounted volume directories for fasterq-dump operations
+    local fq_tmp="${FASTERQ_TEMP_DIR}/${srr}_$$"
+    mkdir -p "$fq_tmp"
+    
+    # Stream FASTQ -> Align -> Filter MT reads -> BAM
+    local mt_region=$(get_mt_region_name "$subspecies_ref")
+    echo "  Extracting reads aligned to region: $mt_region"
+    
+    # Streaming pipeline: fasterq-dump -> minimap2 -> filter MT -> BAM
+    if (fasterq-dump --stdout --no-cache -t "$fq_tmp" "$srr" 2>/dev/null | \
+        minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
+        samtools view -b -h -F 4 - | \
+        samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
+        
+        # Clean up process-specific temp directory
+        rm -rf "$fq_tmp" 2>/dev/null || true
+        
+        # Check if we got any reads
+        local read_count
+        if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
+            echo "  Successfully extracted $read_count aligned mitochondrial reads"
+            return 0
+        else
+            log_error "$srr" "no MT reads" "No mitochondrial reads found after alignment"
+            return 1
+        fi
+    else
+        # Clean up on failure
+        rm -rf "$fq_tmp" 2>/dev/null || true
+        log_error "$srr" "streaming alignment" "Failed to stream and align reads"
+        return 1
+    fi
+}
+
+# Function to extract MT reads using adaptive streaming (sam-dump + realignment fallback)
+extract_mito_adaptive_streaming() {
+    local srr="$1"
+    local subspecies_ref=$(select_subspecies_reference "$srr")
+    
+    echo "  Using adaptive streaming: trying sam-dump + realignment first..."
+    
+    # Try sam-dump first (fastest if alignments exist)
+    if check_sra_alignments "$srr"; then
+        echo "  Attempting to extract existing alignments and realign to subspecies reference..."
+        
+        # Extract existing alignments and realign to subspecies reference
+        for region in "chrM" "MT"; do
+            echo "  Trying sam-dump for region: $region"
+            
+            if (sam-dump --aligned-region "$region" "$srr" 2>/dev/null | \
+                samtools fastq - 2>/dev/null | \
+                minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
+                samtools view -b -h -F 4 - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
+                
+                local read_count
+                if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
+                    echo "  Successfully extracted $read_count reads via sam-dump + realignment ($region)"
+                    return 0
+                fi
+            fi
+        done
+    fi
+    
+    # Fallback to streaming alignment
+    echo "  Falling back to direct streaming alignment..."
+    extract_mito_with_minimap2_streaming "$srr"
+}
+
+# Function to extract MT sequences using streaming fasterq-dump (original alignment-free version)
+extract_mito_original_fastq() {
     local srr="$1"
     
     echo "  Using streaming fasterq-dump approach to extract FASTA sequences (no alignment)..."
@@ -769,6 +900,36 @@ extract_mito_with_fastq() {
     else
         log_error "$srr" "FASTA extraction result" "No sequences extracted"
         return 1
+    fi
+}
+
+# Main function to extract MT sequences - supports both alignment and alignment-free modes
+extract_mito_with_fastq() {
+    local srr="$1"
+    
+    if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+        echo "  Alignment mode enabled - using subspecies-specific reference alignment"
+        
+        case "$ALIGNMENT_MODE" in
+            "streaming") 
+                if [[ "$PREFERRED_ALIGNER" == "minimap2" ]]; then
+                    extract_mito_with_minimap2_streaming "$srr"
+                else
+                    log_error "$srr" "aligner not supported" "Only minimap2 is currently supported for streaming alignment"
+                    return 1
+                fi
+                ;;
+            "adaptive") 
+                extract_mito_adaptive_streaming "$srr"
+                ;;
+            *) 
+                log_warning "Unknown alignment mode: $ALIGNMENT_MODE, falling back to streaming"
+                extract_mito_with_minimap2_streaming "$srr"
+                ;;
+        esac
+    else
+        echo "  Alignment-free mode - extracting sequences directly"
+        extract_mito_original_fastq "$srr"
     fi
 }
 
@@ -1277,6 +1438,11 @@ export -f process_aligned_srr
 export -f process_nonaligned_srr
 export -f extract_mito_with_sam_dump
 export -f extract_mito_with_fastq
+export -f extract_mito_original_fastq
+export -f extract_mito_with_minimap2_streaming
+export -f extract_mito_adaptive_streaming
+export -f select_subspecies_reference
+export -f get_mt_region_name
 export -f process_bam_to_consensus
 export -f cleanup_failed_srr
 export -f safe_execute
@@ -1469,7 +1635,7 @@ while read -r SRR; do
     echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} No alignment data ${ARROW_SYMBOL} will require ${CYAN}fasterq-dump${NC} approach"
     NONALIGNED_SRRS+=("$SRR")
   fi
-done < "${1:-$DEFAULT_SRR_LIST}"
+done < "${1:-$DEFAULT_ACCESSION_LIST}"
 
 print_section "SCAN RESULTS"
 echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Scan complete!"

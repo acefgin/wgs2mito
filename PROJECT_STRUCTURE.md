@@ -11,17 +11,22 @@ rodent_mt_seq/
 ├── .gitignore                         # Git ignore rules
 │
 ├── data/                              # 📊 Sample data and test files
-│   ├── srr_list.txt                   # Sample SRR accession list
+│   ├── accession_lst.txt              # Main accession list (updated naming)
+│   ├── srr_list.txt                   # Legacy SRR accession list
+│   ├── cas_accession_lst.txt          # Castaneus subspecies accessions
+│   ├── dom_accession_lst.txt          # Domesticus subspecies accessions
 │   ├── test_srr_list.txt              # Test dataset for development
-│   ├── test_srr.txt                   # Single SRR for quick testing
 │   └── wild_mouse_genomes_data.csv    # Wild mouse genome metadata
 │
 ├── reference/                         # 🧬 Reference genome files
-│   ├── reference_mt.fasta             # Mitochondrial reference genome
-│   └── reference_mt.fasta.fai         # FASTA index file
+│   ├── reference_mt.fasta             # Default mitochondrial reference
+│   ├── NC_010339.1 M.m.musculus.fasta    # Musculus subspecies reference
+│   ├── NC_012387.1 M.m.castaneus.fasta   # Castaneus subspecies reference
+│   ├── NC_006914.1 M.m.domesticus.fasta  # Domesticus subspecies reference
+│   └── *.fasta.fai                   # FASTA index files
 │
 ├── scripts/                           # 🔧 Core pipeline scripts
-│   ├── seqGet.sh                      # Main mitochondrial pipeline script
+│   ├── seqGet.sh                      # Original mitochondrial pipeline script
 │   ├── rodent_mito_consensus_get.sh   # Simple consensus pipeline
 │   ├── download_wild_mouse_bams.sh    # Wild mouse BAM download utility
 │   └── fetch_wild_mouse_genomes.py    # Genome metadata fetcher
@@ -38,7 +43,6 @@ rodent_mt_seq/
 │
 └── deployment/                        # 🚀 Deployment configurations
     ├── README.md                      # Deployment directory overview
-    ├── DEPLOYMENT_OVERVIEW.md         # High-level deployment comparison
     │
     ├── docker/                        # 🐳 Docker containerization
     │   ├── Dockerfile                 # Container definition
@@ -52,7 +56,8 @@ rodent_mt_seq/
     │   └── aws-batch-job-definition.json   # Batch job definition
     │
     ├── scripts/                       # 🔧 Deployment scripts
-    │   ├── seqGet_aws.sh              # AWS-optimized pipeline
+    │   ├── seqGet_aws.sh              # AWS-optimized pipeline (alignment-free + alignment modes)
+    │   ├── upload_to_gdrive.sh        # Google Drive upload utility
     │   ├── setup_aws_environment.sh   # EC2 setup automation
     │   ├── container_entrypoint.sh    # Docker entrypoint
     │   ├── monitor_container.sh       # Container monitoring
@@ -64,7 +69,8 @@ rodent_mt_seq/
         ├── AWS_DEPLOYMENT_GUIDE.md         # AWS deployment guide
         ├── AWS_PERFORMANCE_MONITORING.md   # Performance monitoring
         ├── AWS_COST_OPTIMIZATION.md        # Cost optimization
-        └── DOCKER_DEPLOYMENT_GUIDE.md      # Docker guide
+        ├── DOCKER_DEPLOYMENT_GUIDE.md      # Docker guide
+        └── google_drive_upload.md          # Google Drive integration
 ```
 
 ## 🎯 Directory Purposes
