@@ -276,7 +276,7 @@ create_drive_folder() {
     
     local supports_param=""
     if [[ "$SHARED_DRIVE" == "true" ]]; then
-        supports_param="supportsAllDrives=true"
+        supports_param="supportsAllDrives=true&includeItemsFromAllDrives=true"
     fi
     
     local response=$(curl -s -X POST "$DRIVE_API_BASE/files?$supports_param" \
@@ -316,7 +316,7 @@ upload_file_to_drive() {
     
     local supports_param=""
     if [[ "$SHARED_DRIVE" == "true" ]]; then
-        supports_param="&supportsAllDrives=true"
+        supports_param="&supportsAllDrives=true&includeItemsFromAllDrives=true"
     fi
     
     # Use resumable upload for better reliability
@@ -416,7 +416,7 @@ verify_parent_folder() {
     
     local supports_param=""
     if [[ "$SHARED_DRIVE" == "true" ]]; then
-        supports_param="?supportsAllDrives=true&fields=id,name,mimeType,parents,capabilities"
+        supports_param="?supportsAllDrives=true&includeItemsFromAllDrives=true&fields=id,name,mimeType,parents,capabilities"
     else
         supports_param="?fields=id,name,mimeType,parents,capabilities"
     fi
