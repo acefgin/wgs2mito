@@ -13,9 +13,24 @@
 
 set -euo pipefail
 
-# Debug: Add trap to catch any exits and errors
-trap 'echo "DEBUG: Script exiting with status $? from line $LINENO in function ${FUNCNAME[0]:-main}" >&2; echo "DEBUG: Call stack: ${FUNCNAME[*]}" >&2' EXIT
-trap 'echo "DEBUG: Error at line $LINENO in function ${FUNCNAME[0]:-main}: last command returned $?" >&2' ERR
+# Debug logging configuration
+DEBUG_LOG_FILE=""
+DEBUG_ENABLED=true
+VERBOSE_DEBUG=false
+
+# Debug logging function - writes to file, optionally to terminal
+debug_log() {
+    if [[ "$DEBUG_ENABLED" == "true" && -n "$DEBUG_LOG_FILE" ]]; then
+        echo "[$(date '+%H:%M:%S')] DEBUG: $*" >> "$DEBUG_LOG_FILE"
+    fi
+    if [[ "$VERBOSE_DEBUG" == "true" ]]; then
+        echo -e "${GRAY}[$(date '+%H:%M:%S')] DEBUG: $*${NC}" >&2
+    fi
+}
+
+# Trap for script exit and errors - now logs to file
+trap 'debug_log "Script exiting with status $? from line $LINENO in function ${FUNCNAME[0]:-main}"; debug_log "Call stack: ${FUNCNAME[*]}"' EXIT
+trap 'debug_log "Error at line $LINENO in function ${FUNCNAME[0]:-main}: last command returned $?"' ERR
 
 # Configuration
 DEFAULT_FASTA_DIR="./mito_fasta"
@@ -302,7 +317,7 @@ upload_file_to_drive() {
     local parent_id="$2"
     local filename=$(basename "$file_path")
     
-    echo -e "    ${GRAY}Debug: upload_file_to_drive called for $filename${NC}" >&2
+    debug_log "upload_file_to_drive called for $filename"
     
     if [[ ! -f "$file_path" ]]; then
         echo -e "${RED}${ERROR_SYMBOL}${NC} File not found: $file_path" >&2
@@ -340,14 +355,14 @@ upload_file_to_drive() {
     
     if [[ -z "$upload_url" || "$init_response" != "200" ]]; then
         echo -e "${RED}${ERROR_SYMBOL}${NC} Failed to initiate upload for: $filename (HTTP: $init_response)" >&2
-        echo "Debug: API endpoint: $UPLOAD_API_BASE/files?uploadType=resumable$supports_param" >&2
-        echo "Debug: Metadata: $metadata" >&2
+        debug_log "API endpoint: $UPLOAD_API_BASE/files?uploadType=resumable$supports_param"
+        debug_log "Metadata: $metadata"
         [[ -f "$temp_headers" ]] && rm -f "$temp_headers"
         return 1
     fi
     
     # Upload file content
-    echo -e "    ${GRAY}Debug: Starting file upload to $upload_url${NC}" >&2
+    debug_log "Starting file upload to $upload_url"
     local response
     local curl_exit_code
     response=$(curl -s -X PUT "$upload_url" \
@@ -357,7 +372,7 @@ upload_file_to_drive() {
         -w "%{http_code}")
     curl_exit_code=$?
     
-    echo -e "    ${GRAY}Debug: curl exit code: $curl_exit_code${NC}" >&2
+    debug_log "curl exit code: $curl_exit_code"
     
     if [[ $curl_exit_code -ne 0 ]]; then
         echo -e "${RED}${ERROR_SYMBOL}${NC} curl failed for: $filename (exit code: $curl_exit_code)" >&2
@@ -367,25 +382,25 @@ upload_file_to_drive() {
     # Extract HTTP status code (last 3 characters)
     local http_code="${response: -3}"
     local json_response="${response%???}"  # Remove last 3 characters (HTTP code)
-    echo -e "    ${GRAY}Debug: Response length: ${#response} chars${NC}" >&2
+    debug_log "Response length: ${#response} chars"
     
     local file_id=$(echo "$json_response" | jq -r '.id // empty' 2>/dev/null)
-    echo -e "    ${GRAY}Debug: Upload complete for $filename, HTTP: $http_code${NC}" >&2
+    debug_log "Upload complete for $filename, HTTP: $http_code"
     
     if [[ -n "$file_id" && "$file_id" != "null" && "$file_id" != "empty" ]]; then
-        echo -e "    ${GRAY}Debug: Successfully got file ID: $file_id${NC}" >&2
-        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 0${NC}" >&2
+        debug_log "Successfully got file ID: $file_id"
+        debug_log "upload_file_to_drive function returning 0"
         return 0
     elif [[ "$http_code" == "200" || "$http_code" == "201" ]]; then
         # Sometimes the response might not have JSON but upload succeeded
-        echo -e "    ${GRAY}Debug: Upload succeeded based on HTTP code${NC}" >&2
-        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 0 (no JSON)${NC}" >&2
+        debug_log "Upload succeeded based on HTTP code"
+        debug_log "upload_file_to_drive function returning 0 (no JSON)"
         return 0
     else
         echo -e "${RED}${ERROR_SYMBOL}${NC} Upload failed for: $filename (HTTP: $http_code)" >&2
-        echo "Debug: Upload URL: $upload_url" >&2
-        echo "Debug: Response: $json_response" >&2
-        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 1${NC}" >&2
+        debug_log "Upload URL: $upload_url"
+        debug_log "Response: $json_response"
+        debug_log "upload_file_to_drive function returning 1"
         return 1
     fi
 }
@@ -437,12 +452,12 @@ verify_parent_folder() {
     
     local supports_param="?fields=id,name,mimeType,parents,capabilities"
     
-    echo -e "${GRAY}Debug: API URL: $DRIVE_API_BASE/files/$parent_id$supports_param${NC}" >&2
+    debug_log "API URL: $DRIVE_API_BASE/files/$parent_id$supports_param"
     
     local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
         "$DRIVE_API_BASE/files/$parent_id$supports_param")
     
-    echo -e "${GRAY}Debug: API Response: $response${NC}" >&2
+    debug_log "API Response: $response"
     
     local folder_name=$(echo "$response" | jq -r '.name // empty')
     local mime_type=$(echo "$response" | jq -r '.mimeType // empty')
@@ -488,9 +503,9 @@ upload_fasta_files() {
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#fasta_files[@]}${NC} FASTA files to upload"
     
     # Debug: list all files found
-    echo -e "${GRAY}Debug: Files found:${NC}" >&2
+    debug_log "Files found:"
     for debug_i in "${!fasta_files[@]}"; do
-        echo -e "${GRAY}  [$debug_i] ${fasta_files[$debug_i]}${NC}" >&2
+        debug_log "  [$debug_i] ${fasta_files[$debug_i]}"
     done
     
     # Test connection
@@ -522,6 +537,10 @@ upload_fasta_files() {
     
     # Create summary
     local summary_file="/tmp/upload_summary_${timestamp}.txt"
+    
+    # Initialize debug logging to summary file
+    DEBUG_LOG_FILE="$summary_file"
+    
     cat > "$summary_file" <<EOF
 Rodent Mitochondrial Sequences Upload
 ====================================
@@ -529,6 +548,7 @@ Upload Date: $(date)
 Source Directory: $(realpath "$source_dir")
 Total Files: ${#fasta_files[@]}
 Target Folder ID: ${upload_folder_id:-"Root Drive"}
+Shared Drive Mode: $SHARED_DRIVE
 
 File List:
 EOF
@@ -539,6 +559,12 @@ EOF
         local seq_count=$(grep -c "^>" "$fasta_file" 2>/dev/null || echo "0")
         echo "  - ${filename} (${filesize}, ${seq_count} sequences)" >> "$summary_file"
     done
+    
+    # Add debug section to summary
+    echo "" >> "$summary_file"
+    echo "=====================================" >> "$summary_file"
+    echo "DEBUG LOG" >> "$summary_file"
+    echo "=====================================" >> "$summary_file"
     
     # Upload summary
     echo -e "${PROCESSING_SYMBOL} Uploading summary..."
@@ -561,32 +587,32 @@ EOF
         local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
         
         echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize}) [$(($i + 1))/${#fasta_files[@]}]"
-        echo -e "    ${GRAY}Debug: Starting upload for file $((i + 1))${NC}" >&2
+        debug_log "Starting upload for file $((i + 1))"
         
         # Continue with upload even if one fails
-        echo -e "    ${GRAY}Debug: About to call upload_file_to_drive${NC}" >&2
+        debug_log "About to call upload_file_to_drive"
         if upload_file_to_drive "$fasta_file" "$upload_folder_id"; then
             echo -e "    ${GREEN}${SUCCESS_SYMBOL}${NC} Success"
-            echo -e "    ${GRAY}Debug: upload_file_to_drive returned success${NC}" >&2
+            debug_log "upload_file_to_drive returned success"
             success=$((success + 1))
-            echo -e "    ${GRAY}Debug: Success count incremented to $success${NC}" >&2
-            echo -e "    ${GRAY}Debug: Upload completed for file $((i + 1))${NC}" >&2
+            debug_log "Success count incremented to $success"
+            debug_log "Upload completed for file $((i + 1))"
         else
             echo -e "    ${RED}${ERROR_SYMBOL}${NC} Failed"
-            echo -e "    ${GRAY}Debug: upload_file_to_drive returned failure${NC}" >&2
+            debug_log "upload_file_to_drive returned failure"
             failed=$((failed + 1))
-            echo -e "    ${GRAY}Debug: Failed count incremented to $failed${NC}" >&2
-            echo -e "    ${GRAY}Debug: Upload failed for file $((i + 1))${NC}" >&2
+            debug_log "Failed count incremented to $failed"
+            debug_log "Upload failed for file $((i + 1))"
             # Don't exit, continue with next file
         fi
         
-        echo -e "    ${GRAY}Debug: Sleeping 0.5s before next file${NC}" >&2
+        debug_log "Sleeping 0.5s before next file"
         # Small delay to avoid rate limiting
         sleep 0.5
-        echo -e "    ${GRAY}Debug: About to continue to next iteration (current i=$i)${NC}" >&2
+        debug_log "About to continue to next iteration (current i=$i)"
     done
     
-    echo -e "${GRAY}Debug: For loop completed, processing results${NC}" >&2
+    debug_log "For loop completed, processing results"
     
     # Results
     echo -e "\n${CYAN}=== UPLOAD COMPLETE ===${NC}"
@@ -610,6 +636,9 @@ EOF
         local remote_count=$(echo "$verification_response" | jq -r '.files | length')
         echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Found ${BOLD}${remote_count}${NC} files in target folder"
     fi
+    
+    # Add final debug summary
+    debug_log "Upload session completed - Success: $success, Failed: $failed"
     
     # Cleanup
     rm -f "$summary_file"
@@ -641,6 +670,10 @@ parse_arguments() {
                 ;;
             --shared-drive)
                 SHARED_DRIVE=true
+                shift
+                ;;
+            --verbose-debug)
+                VERBOSE_DEBUG=true
                 shift
                 ;;
             --token)
@@ -689,6 +722,7 @@ Options:
                          Default: ./client_secret.json
   --parent FOLDER_ID     Google Drive folder ID to upload into (optional)
   --shared-drive         Use if parent folder is in a Shared Drive
+  --verbose-debug        Show debug output in terminal (saved to summary by default)
   --token PATH           Path to cached token file
                          Default: ./token.json
   -h, --help             Show this help message
