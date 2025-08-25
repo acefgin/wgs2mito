@@ -10,6 +10,9 @@ This pipeline automatically processes SRA (Sequence Read Archive) data to extrac
 
 - **🔍 Smart Detection**: Automatically detects if SRA alignments are available
 - **🚀 Dual Strategy**: Uses `sam-dump` for aligned data or `fasterq-dump + alignment` for raw data
+- **🧬 Subspecies-Aware**: Supports multiple mouse subspecies references (musculus, castaneus, domesticus)
+- **⚡ Streaming Alignment**: minimap2-based streaming alignment without full WGS download
+- **🎯 Alignment Modes**: Flexible alignment-free or alignment-based processing modes
 - **🛡️ Robust Fallback**: Automatically switches methods if one fails
 - **📊 Progress Monitoring**: Real-time progress tracking with file growth monitoring
 - **📝 Comprehensive Logging**: Detailed success/error logs for troubleshooting
@@ -32,13 +35,16 @@ rodent_mt_seq/
 │   └── fetch_wild_mouse_genomes.py   # Genome metadata collection
 │
 ├── data/                        # 📊 Sample data and test files
-│   ├── srr_list.txt            # Sample SRR accession list
-│   ├── test_srr_list.txt       # Test dataset
+│   ├── accession_lst.txt            # Sample SRR accession list
+│   ├── test_accession_lst.txt       # Test dataset
 │   └── wild_mouse_genomes_data.csv  # Wild mouse metadata
 │
 ├── reference/                   # 🧬 Reference genome files
-│   ├── reference_mt.fasta      # Mouse mitochondrial reference
-│   └── reference_mt.fasta.fai  # FASTA index
+│   ├── reference_mt.fasta      # Default mouse mitochondrial reference
+│   ├── NC_010339.1 M.m.musculus.fasta    # M. m. musculus subspecies reference
+│   ├── NC_012387.1 M.m.castaneus.fasta   # M. m. castaneus subspecies reference
+│   ├── NC_006914.1 M.m.domesticus.fasta  # M. m. domesticus subspecies reference
+│   └── *.fasta.fai             # FASTA indices
 │
 ├── tools/                       # 🛠️ Dependencies and configurations
 │   └── requirements.txt        # Python package requirements
@@ -87,13 +93,13 @@ docker run --rm -it\
   mito-pipeline-aws interactive
 
 # 3. Excecute processing script
-PARALLEL_JOBS=8 THREADS_PER_JOB=1  ./scripts/seqGet_aws.sh ../data/srr_list.txt
+PARALLEL_JOBS=8 THREADS_PER_JOB=1  ./scripts/seqGet_aws.sh ../data/accession_lst.txt
 ```
 
 ### **Option 2-1: Docker headless mode**
 ```bash
 # 1. Start new jobs in headless mode
-docker run -d -v $(pwd)/data:/data  -v /mnt/data/results:/pipeline/results:rw   -e PARALLEL_JOBS=8   -e THREADS_PER_JOB=1   mito-pipeline-aws process /data/srr_list.txt
+docker run -d -v $(pwd)/data:/data  -v /mnt/data/results:/pipeline/results:rw   -e PARALLEL_JOBS=8   -e THREADS_PER_JOB=1   mito-pipeline-aws process /data/accession_lst.txt
 ```
 
 ### **Option 3: AWS Deployment**
@@ -111,23 +117,38 @@ aws ecs register-task-definition --cli-input-json file://../aws/aws-ecs-task-def
 
 ## 🔄 How It Works
 
+### **Alignment Mode (Default - NEW)**
+```
+For each SRR accession:
+├─ Select subspecies reference (auto-detect or manual)
+├─ Choose alignment strategy (ADAPTIVE by default):
+│  ├─ ADAPTIVE (Default) → try sam-dump + realignment first, fallback to streaming
+│  └─ STREAMING → fasterq-dump | minimap2 | filter MT reads
+├─ Sort and index aligned BAM files
+├─ Generate subspecies-specific FASTA sequences
+├─ Enable variant calling compatibility
+└─ Clean up temporary files
+```
+
+### **Alignment-Free Mode (Legacy)**
 ```
 For each SRR accession:
 ├─ Check if SRA alignments exist
 │  ├─ YES → sam-dump --aligned-region chrM/MT (fast)
-│  └─ NO  → fasterq-dump + BWA/minimap2 alignment (universal)
+│  └─ NO  → fasterq-dump FASTA extraction (no alignment)
 ├─ Sort and index BAM files
-├─ Call variants (haploid, mitochondrial)
-├─ Generate consensus FASTA
+├─ Generate mitochondrial FASTA sequences
 └─ Clean up temporary files
 ```
 
 ## 📊 Performance & Scalability
 
 ### **Local Performance**
-- **Single Sample**: 5-15 minutes depending on data size
+- **Single Sample (Alignment Mode - Default)**: 10-30 minutes depending on data size and subspecies
+- **Single Sample (Alignment-Free - Legacy)**: 5-15 minutes depending on data size
 - **Batch Processing**: Parallel execution for multiple samples
 - **Resource Usage**: 2-8 GB RAM, 4-16 CPU cores optimal
+- **Streaming Alignment**: ~2-3x slower than sam-dump, 5-10x faster than full WGS download
 
 ### **AWS Cloud Performance**
 - **Container Deployment**: ECS Fargate auto-scaling
@@ -182,6 +203,16 @@ export REF="custom_reference.fasta"   # Reference genome
 export THREADS=8                      # Number of threads
 ```
 
+### **Alignment Mode Configuration (Default)**
+```bash
+# Alignment mode settings (default enabled)
+export ENABLE_ALIGNMENT_MODE=true           # Set to false to use legacy alignment-free mode
+export ALIGNMENT_MODE="adaptive"            # adaptive (default), streaming
+export SUBSPECIES_REF="auto"               # auto, musculus, castaneus, domesticus
+export PREFERRED_ALIGNER="minimap2"        # minimap2, bwa
+export ENABLE_SUBSPECIES_DETECTION=true    # Auto-detect subspecies from SRR names
+```
+
 ### **AWS Configuration**
 ```bash
 # AWS-specific settings
@@ -200,14 +231,41 @@ export FAST_STORAGE_PATH="/mnt/nvme-temp"
 
 ## 📈 Usage Examples
 
-### **Basic Processing**
+### **Basic Processing (Default Alignment Mode)**
 ```bash
-# Single sample
-echo "SRR13735263" > my_sample.txt
-./scripts/seqGet.sh my_sample.txt
+# Default processing with alignment mode enabled (adaptive)
+./deployment/scripts/seqGet_aws.sh data/accession_lst.txt
 
-# Multiple samples
+# Single sample with default alignment mode
+echo "SRR13735263" > my_sample.txt
+./deployment/scripts/seqGet_aws.sh my_sample.txt
+```
+
+### **Legacy Alignment-Free Mode**
+```bash
+# Disable alignment mode for faster processing (legacy behavior)
+ENABLE_ALIGNMENT_MODE=false ./deployment/scripts/seqGet_aws.sh data/accession_lst.txt
+
+# Original script (alignment-free only)
 ./scripts/seqGet.sh data/srr_list.txt
+```
+
+### **Advanced Alignment Mode Examples**
+```bash
+# Default adaptive mode (recommended for most use cases)
+./deployment/scripts/seqGet_aws.sh data/accession_lst.txt
+
+# Use specific subspecies reference
+SUBSPECIES_REF=castaneus ./deployment/scripts/seqGet_aws.sh data/cas_accession_lst.txt
+
+# Use streaming mode instead of adaptive
+ALIGNMENT_MODE=streaming ./deployment/scripts/seqGet_aws.sh data/accession_lst.txt
+
+# Parallel processing with default alignment mode
+PARALLEL_JOBS=4 THREADS_PER_JOB=2 ./deployment/scripts/seqGet_aws.sh data/dom_accession_lst.txt
+
+# Auto-detect subspecies from SRR names (default behavior)
+./deployment/scripts/seqGet_aws.sh data/mixed_accession_lst.txt
 ```
 
 ### **Wild Mouse Analysis**
@@ -219,10 +277,24 @@ python scripts/fetch_wild_mouse_genomes.py --output wild_metadata.csv
 
 ### **Container Processing**
 ```bash
-# Interactive development
+# Interactive development (default alignment mode)
 docker run -it --rm \
   -v $(pwd)/data:/data \
   -v $(pwd)/results:/pipeline/results \
+  mito-pipeline-aws interactive
+
+# Container with specific subspecies reference
+docker run -it --rm \
+  -v $(pwd)/data:/data \
+  -v $(pwd)/results:/pipeline/results \
+  -e SUBSPECIES_REF=musculus \
+  mito-pipeline-aws interactive
+
+# Container with legacy alignment-free mode
+docker run -it --rm \
+  -v $(pwd)/data:/data \
+  -v $(pwd)/results:/pipeline/results \
+  -e ENABLE_ALIGNMENT_MODE=false \
   mito-pipeline-aws interactive
 
 # Batch processing
@@ -267,6 +339,27 @@ export THREADS=2
 
 # Check available memory
 free -h
+
+# Disable alignment mode if memory constrained
+export ENABLE_ALIGNMENT_MODE=false
+```
+
+#### Alignment Mode Issues
+```bash
+# Check if minimap2 is available
+which minimap2
+
+# Install minimap2 if missing
+sudo apt install minimap2
+
+# Check subspecies reference files
+ls -la reference/NC_*.fasta
+
+# Disable subspecies detection if problematic
+export ENABLE_SUBSPECIES_DETECTION=false
+
+# Force specific subspecies reference
+export SUBSPECIES_REF=musculus
 ```
 
 ### **Getting Help**
@@ -285,12 +378,69 @@ This pipeline is designed for:
 - **Quality control** of mitochondrial sequencing data
 - **Comparative genomics** across rodent species
 
+## 🧬 Alignment Mode Features (NEW)
+
+### **Subspecies Support**
+The pipeline now supports subspecies-specific processing:
+
+| Subspecies | Reference File | Description |
+|------------|---------------|-------------|
+| **musculus** | `NC_010339.1 M.m.musculus.fasta` | *Mus musculus musculus* - laboratory strain |
+| **castaneus** | `NC_012387.1 M.m.castaneus.fasta` | *Mus musculus castaneus* - Southeast Asian |
+| **domesticus** | `NC_006914.1 M.m.domesticus.fasta` | *Mus musculus domesticus* - Western European |
+| **auto** | Detected from SRA metadata | Automatic subspecies detection |
+
+### **Alignment Strategies**
+
+#### **1. Streaming Mode** (Recommended)
+- **Process**: fasterq-dump → minimap2 → filter MT reads → BAM
+- **Benefits**: No index required, memory efficient, works with all read types
+- **Use case**: General purpose, mixed data types
+
+#### **2. Adaptive Mode** (Fastest)
+- **Process**: Try sam-dump + realignment → fallback to streaming
+- **Benefits**: Fastest when SRA alignments exist, intelligent fallback
+- **Use case**: Mixed datasets with some pre-aligned data
+
+### **Configuration Options**
+
+| Variable | Values | Default | Description |
+|----------|--------|---------|-------------|
+| `ENABLE_ALIGNMENT_MODE` | true/false | **true** | Enable alignment-based processing |
+| `ALIGNMENT_MODE` | streaming/adaptive | **adaptive** | Alignment strategy |
+| `SUBSPECIES_REF` | auto/musculus/castaneus/domesticus | auto | Reference selection |
+| `PREFERRED_ALIGNER` | minimap2/bwa | minimap2 | Alignment tool preference |
+| `ENABLE_SUBSPECIES_DETECTION` | true/false | true | Auto-detect subspecies |
+
+### **Benefits of Alignment Mode**
+- ✅ **Subspecies-specific alignment** - Better accuracy for subspecies variants
+- ✅ **Variant calling ready** - Properly aligned BAM files
+- ✅ **Quality filtering** - Alignment-based quality metrics
+- ✅ **Streaming processing** - No full WGS download required
+- ✅ **Backward compatible** - Original mode still available
+
+### **When to Use Which Mode**
+
+#### **Use Alignment Mode (Default - Recommended):**
+- ✅ Need subspecies-specific analysis
+- ✅ Planning variant calling downstream
+- ✅ Want alignment quality filtering
+- ✅ Have subspecies-specific samples
+- ✅ General-purpose processing
+
+#### **Use Alignment-Free Mode (Legacy) When:**
+- ✅ Speed is most important
+- ✅ Only need sequence extraction (no variant calling)
+- ✅ Processing mixed species data
+- ✅ Limited computational resources
+- ✅ Working with legacy workflows
+
 ## 📊 Output Files
 
 ### **Per Sample Results**
-- `mito_results/bam/{SRR}_mito.bam` - Sorted mitochondrial reads
-- `mito_results/vcf/{SRR}.vcf.gz` - Variant calls
-- `mito_results/consensus/{SRR}_consensus.fasta` - Consensus sequence
+- `mito_results/bam/{SRR}_mito.bam` - Sorted mitochondrial reads (aligned when using alignment mode)
+- `mito_results/mito_fasta/{SRR}_mito_sequences.fasta` - Mitochondrial sequences
+- `mito_results/vcf/{SRR}.vcf.gz` - Variant calls (when using variant calling)
 
 ### **Logs and Monitoring**
 - `mito_results/processing_success.log` - Successful processing records

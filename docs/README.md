@@ -47,10 +47,11 @@ This directory contains additional documentation for the mitochondrial pipeline 
 ### **Deployment Documentation**
 ```
 deployment/docs/
-├── AWS_DEPLOYMENT_GUIDE.md      # Complete AWS deployment
-├── AWS_PERFORMANCE_MONITORING.md # Performance optimization
-├── AWS_COST_OPTIMIZATION.md     # Cost reduction strategies
-└── DOCKER_DEPLOYMENT_GUIDE.md   # Container deployment
+├── AWS_DEPLOYMENT_GUIDE.md         # Complete AWS deployment
+├── AWS_PERFORMANCE_MONITORING.md   # Performance optimization
+├── AWS_COST_OPTIMIZATION.md        # Cost reduction strategies
+├── DOCKER_DEPLOYMENT_GUIDE.md      # Container deployment
+└── google_drive_upload.md          # Google Drive integration
 ```
 
 ### **Component Documentation**

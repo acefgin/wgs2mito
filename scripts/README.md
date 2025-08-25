@@ -10,8 +10,17 @@ This directory contains the core pipeline scripts and utilities for processing m
 **Purpose**: Complete mitochondrial consensus pipeline with advanced features
 - **Features**: Parallel processing, progress monitoring, error handling
 - **Input**: SRR accession list, reference genome
-- **Output**: BAM files, VCF files, consensus sequences
+- **Output**: BAM files, VCF files, consensus sequences  
 - **Usage**: `./seqGet.sh [srr_list.txt]`
+
+#### `../deployment/scripts/seqGet_aws.sh` (AWS-Optimized)
+**Purpose**: Enhanced pipeline with alignment modes and AWS optimization
+- **Features**: Alignment-free + alignment modes, subspecies support, parallel processing
+- **Modes**: Alignment-free (default), streaming alignment, adaptive alignment
+- **Subspecies**: Auto-detection or manual selection (musculus, castaneus, domesticus)
+- **Input**: SRR accession list, reference genome
+- **Output**: BAM files, mitochondrial FASTA sequences
+- **Usage**: `ENABLE_ALIGNMENT_MODE=true ./deployment/scripts/seqGet_aws.sh [accession_list.txt]`
 
 #### `rodent_mito_consensus_get.sh`
 **Purpose**: Simple mitochondrial consensus pipeline

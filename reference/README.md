@@ -21,6 +21,26 @@ This directory contains reference genome files used by the mitochondrial pipelin
 - **Required for**: samtools, bcftools operations
 - **Auto-generated**: Created by pipeline if missing
 
+### **Subspecies References (NEW)**
+
+#### `NC_010339.1 M.m.musculus.fasta`
+**Purpose**: *Mus musculus musculus* subspecies reference
+- **Source**: NCBI RefSeq NC_010339.1
+- **Subspecies**: Laboratory strain mouse
+- **Usage**: Alignment mode with `SUBSPECIES_REF=musculus`
+
+#### `NC_012387.1 M.m.castaneus.fasta`
+**Purpose**: *Mus musculus castaneus* subspecies reference
+- **Source**: NCBI RefSeq NC_012387.1
+- **Subspecies**: Southeast Asian house mouse
+- **Usage**: Alignment mode with `SUBSPECIES_REF=castaneus`
+
+#### `NC_006914.1 M.m.domesticus.fasta`
+**Purpose**: *Mus musculus domesticus* subspecies reference
+- **Source**: NCBI RefSeq NC_006914.1
+- **Subspecies**: Western European house mouse
+- **Usage**: Alignment mode with `SUBSPECIES_REF=domesticus`
+
 ## 🧬 Reference Genome Details
 
 ### **Genome Information**

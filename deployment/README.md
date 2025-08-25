@@ -1,6 +1,6 @@
 # Deployment Directory
 
-This directory contains all deployment-related files for the AWS-optimized mitochondrial sequence extraction pipeline (alignment-free version), organized into logical subdirectories for easy navigation and management.
+This directory contains all deployment-related files for the AWS-optimized mitochondrial sequence extraction pipeline with both alignment-free and alignment-based processing modes, organized into logical subdirectories for easy navigation and management.
 
 ## 📁 Directory Structure
 
@@ -17,7 +17,7 @@ deployment/
 │   └── aws-batch-job-definition.json   # AWS Batch job definition
 │
 ├── scripts/                    # Deployment and container scripts
-│   ├── seqGet_aws.sh          # AWS-optimized alignment-free pipeline script
+│   ├── seqGet_aws.sh          # AWS-optimized pipeline script (alignment-free + alignment modes)
 │   ├── upload_to_gdrive.sh    # Standalone Google Drive upload script
 │   ├── setup_aws_environment.sh # EC2 environment setup
 │   ├── container_entrypoint.sh # Docker container entrypoint
@@ -50,17 +50,29 @@ cd deployment
 aws ecs register-task-definition --cli-input-json file://aws/aws-ecs-task-definition.json
 ```
 
+### Processing Modes
+```bash
+# Default alignment mode (adaptive, subspecies-aware)
+./scripts/seqGet_aws.sh data/accession_lst.txt
+
+# Legacy alignment-free mode (fastest)
+ENABLE_ALIGNMENT_MODE=false ./scripts/seqGet_aws.sh data/accession_lst.txt
+
+# Specific subspecies processing
+SUBSPECIES_REF=castaneus ./scripts/seqGet_aws.sh data/cas_accession_lst.txt
+```
+
 ### Google Drive Upload
 ```bash
 # Integrated with main pipeline (prompted at completion)
-./scripts/seqGet_aws.sh data/srr_list.txt
+./scripts/seqGet_aws.sh data/accession_lst.txt
 
 # Standalone upload from previous results
 ./scripts/upload_to_gdrive.sh /path/to/mito_fasta
 
 # Automated upload (no prompts)
 export AUTO_UPLOAD_GDRIVE=true
-./scripts/seqGet_aws.sh data/srr_list.txt
+./scripts/seqGet_aws.sh data/accession_lst.txt
 ```
 
 ### EC2 Setup

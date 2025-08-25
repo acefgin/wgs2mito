@@ -4,25 +4,39 @@ This directory contains sample datasets, test files, and metadata for the mitoch
 
 ## 📁 Contents
 
-### **SRR Accession Lists**
+### **Accession Lists**
 
-#### `srr_list.txt`
-**Purpose**: Production SRR accession list for mitochondrial analysis
+#### `accession_lst.txt` (Updated naming)
+**Purpose**: Main accession list for mitochondrial analysis
 - **Format**: One SRR accession per line
 - **Size**: Multiple samples for batch processing
 - **Usage**: Main input for production runs
+
+#### `srr_list.txt` (Legacy)
+**Purpose**: Legacy SRR accession list for backwards compatibility
+- **Format**: One SRR accession per line
+- **Size**: Multiple samples for batch processing
+- **Usage**: Compatible with original seqGet.sh script
+
+#### Subspecies-Specific Lists (NEW)
+
+#### `cas_accession_lst.txt`
+**Purpose**: *Mus musculus castaneus* specific accessions
+- **Format**: One SRR accession per line
+- **Subspecies**: Southeast Asian house mouse samples
+- **Usage**: `SUBSPECIES_REF=castaneus` alignment mode
+
+#### `dom_accession_lst.txt` 
+**Purpose**: *Mus musculus domesticus* specific accessions
+- **Format**: One SRR accession per line
+- **Subspecies**: Western European house mouse samples
+- **Usage**: `SUBSPECIES_REF=domesticus` alignment mode
 
 #### `test_srr_list.txt`
 **Purpose**: Small test dataset for development and validation
 - **Format**: One SRR accession per line  
 - **Size**: 3-5 samples for quick testing
 - **Usage**: Development and testing workflows
-
-#### `test_srr.txt`
-**Purpose**: Single SRR for rapid testing
-- **Format**: Single SRR accession
-- **Size**: One sample only
-- **Usage**: Quick pipeline validation
 
 ### **Metadata Files**
 
