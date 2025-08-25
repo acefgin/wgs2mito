@@ -13,8 +13,9 @@
 
 set -euo pipefail
 
-# Debug: Add trap to catch any exits
-trap 'echo "DEBUG: Script exiting at line $LINENO" >&2' EXIT
+# Debug: Add trap to catch any exits and errors
+trap 'echo "DEBUG: Script exiting with status $? from line $LINENO in function ${FUNCNAME[0]:-main}" >&2; echo "DEBUG: Call stack: ${FUNCNAME[*]}" >&2' EXIT
+trap 'echo "DEBUG: Error at line $LINENO in function ${FUNCNAME[0]:-main}: last command returned $?" >&2' ERR
 
 # Configuration
 DEFAULT_FASTA_DIR="./mito_fasta"
@@ -371,15 +372,18 @@ upload_file_to_drive() {
     
     if [[ -n "$file_id" && "$file_id" != "null" && "$file_id" != "empty" ]]; then
         echo -e "    ${GRAY}Debug: Successfully got file ID: $file_id${NC}" >&2
+        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 0${NC}" >&2
         return 0
     elif [[ "$http_code" == "200" || "$http_code" == "201" ]]; then
         # Sometimes the response might not have JSON but upload succeeded
         echo -e "    ${GRAY}Debug: Upload succeeded based on HTTP code${NC}" >&2
+        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 0 (no JSON)${NC}" >&2
         return 0
     else
         echo -e "${RED}${ERROR_SYMBOL}${NC} Upload failed for: $filename (HTTP: $http_code)" >&2
         echo "Debug: Upload URL: $upload_url" >&2
         echo "Debug: Response: $json_response" >&2
+        echo -e "    ${GRAY}Debug: upload_file_to_drive function returning 1${NC}" >&2
         return 1
     fi
 }
@@ -528,13 +532,18 @@ EOF
         echo -e "    ${GRAY}Debug: Starting upload for file $((i + 1))${NC}" >&2
         
         # Continue with upload even if one fails
+        echo -e "    ${GRAY}Debug: About to call upload_file_to_drive${NC}" >&2
         if upload_file_to_drive "$fasta_file" "$upload_folder_id"; then
             echo -e "    ${GREEN}${SUCCESS_SYMBOL}${NC} Success"
-            ((success++))
+            echo -e "    ${GRAY}Debug: upload_file_to_drive returned success${NC}" >&2
+            success=$((success + 1))
+            echo -e "    ${GRAY}Debug: Success count incremented to $success${NC}" >&2
             echo -e "    ${GRAY}Debug: Upload completed for file $((i + 1))${NC}" >&2
         else
             echo -e "    ${RED}${ERROR_SYMBOL}${NC} Failed"
-            ((failed++))
+            echo -e "    ${GRAY}Debug: upload_file_to_drive returned failure${NC}" >&2
+            failed=$((failed + 1))
+            echo -e "    ${GRAY}Debug: Failed count incremented to $failed${NC}" >&2
             echo -e "    ${GRAY}Debug: Upload failed for file $((i + 1))${NC}" >&2
             # Don't exit, continue with next file
         fi
@@ -542,10 +551,10 @@ EOF
         echo -e "    ${GRAY}Debug: Sleeping 0.5s before next file${NC}" >&2
         # Small delay to avoid rate limiting
         sleep 0.5
-        echo -e "    ${GRAY}Debug: Continuing to next iteration${NC}" >&2
+        echo -e "    ${GRAY}Debug: About to continue to next iteration (current i=$i)${NC}" >&2
     done
     
-    echo -e "${GRAY}Debug: Loop completed, processing results${NC}" >&2
+    echo -e "${GRAY}Debug: For loop completed, processing results${NC}" >&2
     
     # Results
     echo -e "\n${CYAN}=== UPLOAD COMPLETE ===${NC}"
