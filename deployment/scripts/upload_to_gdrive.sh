@@ -314,16 +314,27 @@ upload_file_to_drive() {
     fi
     
     # Use resumable upload for better reliability
-    local upload_url=$(curl -s -X POST "$UPLOAD_API_BASE/files?uploadType=resumable$supports_param" \
+    # First, initiate the resumable upload and get headers
+    local temp_headers="/tmp/upload_headers_$$"
+    local init_response=$(curl -s -X POST "$UPLOAD_API_BASE/files?uploadType=resumable$supports_param" \
         -H "Authorization: Bearer $ACCESS_TOKEN" \
         -H "Content-Type: application/json" \
         -d "$metadata" \
-        -D - | grep -i "^location:" | sed 's/\r$//' | cut -d' ' -f2-)
+        -D "$temp_headers" \
+        -w "%{http_code}")
     
-    if [[ -z "$upload_url" ]]; then
-        echo -e "${RED}${ERROR_SYMBOL}${NC} Failed to initiate upload for: $filename" >&2
+    # Extract upload URL from headers
+    local upload_url=""
+    if [[ -f "$temp_headers" ]]; then
+        upload_url=$(grep -i "^location:" "$temp_headers" | sed 's/\r$//' | cut -d' ' -f2- | tr -d '\r\n')
+        rm -f "$temp_headers"
+    fi
+    
+    if [[ -z "$upload_url" || "$init_response" != "200" ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Failed to initiate upload for: $filename (HTTP: $init_response)" >&2
         echo "Debug: API endpoint: $UPLOAD_API_BASE/files?uploadType=resumable$supports_param" >&2
         echo "Debug: Metadata: $metadata" >&2
+        [[ -f "$temp_headers" ]] && rm -f "$temp_headers"
         return 1
     fi
     
@@ -331,14 +342,23 @@ upload_file_to_drive() {
     local response=$(curl -s -X PUT "$upload_url" \
         -H "Authorization: Bearer $ACCESS_TOKEN" \
         -H "Content-Type: application/octet-stream" \
-        --data-binary "@$file_path")
+        --data-binary "@$file_path" \
+        -w "%{http_code}")
     
-    local file_id=$(echo "$response" | jq -r '.id // empty')
-    if [[ -n "$file_id" && "$file_id" != "null" ]]; then
+    # Extract HTTP status code (last 3 characters)
+    local http_code="${response: -3}"
+    local json_response="${response%???}"  # Remove last 3 characters (HTTP code)
+    
+    local file_id=$(echo "$json_response" | jq -r '.id // empty' 2>/dev/null)
+    if [[ -n "$file_id" && "$file_id" != "null" && "$file_id" != "empty" ]]; then
+        return 0
+    elif [[ "$http_code" == "200" || "$http_code" == "201" ]]; then
+        # Sometimes the response might not have JSON but upload succeeded
         return 0
     else
-        echo -e "${RED}${ERROR_SYMBOL}${NC} Upload failed for: $filename" >&2
-        echo "Debug: Response: $response" >&2
+        echo -e "${RED}${ERROR_SYMBOL}${NC} Upload failed for: $filename (HTTP: $http_code)" >&2
+        echo "Debug: Upload URL: $upload_url" >&2
+        echo "Debug: Response: $json_response" >&2
         return 1
     fi
 }
@@ -472,11 +492,12 @@ EOF
     echo -e "${PROCESSING_SYMBOL} Uploading FASTA files..."
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Processing ${#fasta_files[@]} files..."
     
-    for fasta_file in "${fasta_files[@]}"; do
+    for i in "${!fasta_files[@]}"; do
+        local fasta_file="${fasta_files[$i]}"
         local filename=$(basename "$fasta_file")
         local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
         
-        echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize})"
+        echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize}) [$(($i + 1))/${#fasta_files[@]}]"
         
         # Continue with upload even if one fails
         if upload_file_to_drive "$fasta_file" "$upload_folder_id"; then
@@ -485,6 +506,7 @@ EOF
         else
             echo -e "    ${RED}${ERROR_SYMBOL}${NC} Failed"
             ((failed++))
+            # Don't exit, continue with next file
         fi
         
         # Small delay to avoid rate limiting

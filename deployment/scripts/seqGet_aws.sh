@@ -707,7 +707,7 @@ extract_mito_with_fastq() {
     
     # Create FASTA output directly from FASTQ with consistent naming
     local extraction_success=false
-    local mito_fasta="$OUTDIR/mito_fasta/${srr}_mito_sequences.fasta"
+    local mito_fasta="$OUTDIR/mito_fasta/${srr}.fasta"
     
     if [[ "$is_paired" == true ]]; then
         echo "  Attempting paired-end FASTQ to FASTA conversion (temp dir: $fq_tmp)..."
