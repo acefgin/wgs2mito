@@ -1689,47 +1689,101 @@ echo "  Error log: $ERROR_LOG"
 # Final storage monitoring
 monitor_storage_usage
 
+# File tagging functions for upload tracking
+create_upload_tag() {
+    local file_path="$1"
+    local upload_tag_dir="$OUTDIR/.upload_tags"
+    mkdir -p "$upload_tag_dir"
+    
+    local file_basename=$(basename "$file_path")
+    local tag_file="$upload_tag_dir/${file_basename}.uploaded"
+    
+    # Create tag file with upload metadata
+    cat > "$tag_file" << EOF
+UPLOADED_FILE=$file_path
+UPLOAD_DATE=$(date '+%Y-%m-%d %H:%M:%S')
+UPLOAD_COMMAND=./deployment/scripts/upload_to_gdrive.sh /mnt/data/results/mito_fasta/ --shared-drive --parent 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5
+FILE_SIZE=$(stat -c%s "$file_path" 2>/dev/null || echo "unknown")
+FILE_MD5=$(md5sum "$file_path" 2>/dev/null | cut -d' ' -f1 || echo "unknown")
+EOF
+    
+    echo "$tag_file"
+}
+
+check_upload_tag() {
+    local file_path="$1"
+    local upload_tag_dir="$OUTDIR/.upload_tags"
+    local file_basename=$(basename "$file_path")
+    local tag_file="$upload_tag_dir/${file_basename}.uploaded"
+    
+    [[ -f "$tag_file" ]]
+}
+
+get_unuploaded_files() {
+    local source_dir="$1"
+    local unuploaded_files=()
+    
+    while IFS= read -r -d '' file; do
+        if ! check_upload_tag "$file"; then
+            unuploaded_files+=("$file")
+        fi
+    done < <(find "$source_dir" -name "*_mito_sequences.fasta" -type f -print0 2>/dev/null)
+    
+    printf '%s\n' "${unuploaded_files[@]}"
+}
+
 # Google Drive Upload Section
 if [[ "$ENABLE_GOOGLE_DRIVE" == "true" && $SUCCESSFUL -gt 0 ]]; then
-    # Check if we have any successful FASTA files to upload
-    # First check mounted data directory, then fallback to default output directory
+    # Use the specified upload directory
     local upload_source_dir="/mnt/data/results/mito_fasta"
     if [[ ! -d "$upload_source_dir" ]]; then
         upload_source_dir="$OUTDIR/mito_fasta"
     fi
-    fasta_count=$(find "$upload_source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
-    if [[ $fasta_count -gt 0 ]]; then
-        should_upload=false
+    
+    # Check for files that haven't been uploaded yet
+    local unuploaded_files=($(get_unuploaded_files "$upload_source_dir"))
+    local total_fasta_count=$(find "$upload_source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
+    local unuploaded_count=${#unuploaded_files[@]}
+    
+    if [[ $total_fasta_count -gt 0 ]]; then
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Found $total_fasta_count total FASTA files, $unuploaded_count not yet uploaded"
         
-        if [[ "$AUTO_UPLOAD_GDRIVE" == "true" ]]; then
-            echo -e "${BLUE}${INFO_SYMBOL}${NC} Auto-upload enabled. Proceeding with Google Drive upload..."
-            should_upload=true
-        else
-            if ask_google_drive_upload; then
-                should_upload=true
-            fi
-        fi
-        
-        if [[ "$should_upload" == "true" ]]; then
-            # Setup Google Drive if needed
-            if setup_google_drive; then
-                echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting Google Drive upload of mitochondrial sequences..."
-                echo -e "${BLUE}${INFO_SYMBOL}${NC} Upload source directory: $upload_source_dir"
+        if [[ $unuploaded_count -gt 0 ]]; then
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Auto-uploading new FASTA files to Google Drive..."
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Upload source directory: $upload_source_dir"
+            echo -e "${BLUE}${INFO_SYMBOL}${NC} Target: Shared Drive folder ID 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
+            
+            # Run the specific upload command
+            local upload_cmd="./deployment/scripts/upload_to_gdrive.sh"
+            local upload_args=("$upload_source_dir" "--shared-drive" "--parent" "1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5")
+            
+            echo -e "${PROCESSING_SYMBOL} Executing: $upload_cmd ${upload_args[*]}"
+            
+            if "$upload_cmd" "${upload_args[@]}"; then
+                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive upload completed successfully!"
+                echo "Google Drive upload: SUCCESS - $unuploaded_count files uploaded" >> "$SUCCESS_LOG"
                 
-                if upload_to_google_drive "$upload_source_dir"; then
-                    echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Google Drive upload completed successfully!"
-                    echo "Google Drive upload: SUCCESS" >> "$SUCCESS_LOG"
-                else
-                    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive upload encountered some issues. Check logs for details."
-                    echo "Google Drive upload: PARTIAL/FAILED" >> "$ERROR_LOG"
-                fi
+                # Tag all successfully uploaded files
+                echo -e "${BLUE}${INFO_SYMBOL}${NC} Tagging uploaded files to prevent re-upload..."
+                local tagged_count=0
+                for file in "${unuploaded_files[@]}"; do
+                    if [[ -f "$file" ]]; then
+                        local tag_file=$(create_upload_tag "$file")
+                        echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Tagged: $(basename "$file")"
+                        ((tagged_count++))
+                    fi
+                done
+                echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Tagged $tagged_count files as uploaded"
+                echo "Upload tags created: $tagged_count files" >> "$SUCCESS_LOG"
+                
             else
-                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Google Drive setup failed. Skipping upload."
-                echo "Google Drive setup: FAILED" >> "$ERROR_LOG"
+                local upload_exit_code=$?
+                echo -e "${RED}${ERROR_SYMBOL}${NC} Google Drive upload failed (exit code: $upload_exit_code)"
+                echo "Google Drive upload: FAILED (exit code: $upload_exit_code)" >> "$ERROR_LOG"
             fi
         else
-            echo -e "${BLUE}${INFO_SYMBOL}${NC} Google Drive upload skipped by user choice."
-            echo "Google Drive upload: SKIPPED (user choice)" >> "$SUCCESS_LOG"
+            echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} All FASTA files already uploaded to Google Drive"
+            echo "Google Drive upload: SKIPPED (all files already uploaded)" >> "$SUCCESS_LOG"
         fi
     else
         echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No FASTA files found for Google Drive upload."
