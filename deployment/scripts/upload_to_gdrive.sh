@@ -29,7 +29,7 @@ DEVICE_AUTH_URL="https://oauth2.googleapis.com/device/code"
 TOKEN_URL="https://oauth2.googleapis.com/token"
 DRIVE_API_BASE="https://www.googleapis.com/drive/v3"
 UPLOAD_API_BASE="https://www.googleapis.com/upload/drive/v3"
-SCOPES="https://www.googleapis.com/auth/drive.file"
+SCOPES="https://www.googleapis.com/auth/drive"
 
 # Colors and symbols (simplified)
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
@@ -245,6 +245,28 @@ load_and_refresh_token() {
     return 1
 }
 
+validate_token_scope() {
+    local token_file="$1"
+    
+    # Check if this is a shared drive operation
+    if [[ "$SHARED_DRIVE" == "true" && -f "$token_file" ]]; then
+        # Check if token has the old limited scope by trying to access a shared drive feature
+        local test_response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
+            "$DRIVE_API_BASE/drives?pageSize=1" 2>/dev/null)
+        
+        if echo "$test_response" | jq -e '.error' >/dev/null 2>&1; then
+            local error_reason=$(echo "$test_response" | jq -r '.error.errors[0].reason // empty')
+            if [[ "$error_reason" == "insufficientPermissions" ]]; then
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Current token has insufficient permissions for shared drive access"
+                echo "Token was created with limited scope. Deleting token file to re-authenticate with full permissions..."
+                rm -f "$token_file"
+                return 1
+            fi
+        fi
+    fi
+    return 0
+}
+
 setup_authentication() {
     local client_secret_file="$1"
     local token_file="$2"
@@ -254,7 +276,11 @@ setup_authentication() {
     
     # Try to use existing token
     if load_and_refresh_token "$token_file"; then
-        return 0
+        # Validate token scope for shared drive operations
+        if validate_token_scope "$token_file"; then
+            return 0
+        fi
+        # If validation failed, token was deleted, continue to re-authentication
     fi
     
     # Need fresh authentication
@@ -406,9 +432,14 @@ test_drive_connection() {
 }
 
 list_shared_drives() {
-    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Shared drive listing requires broader permissions than drive.file scope"
-    echo "Since your Python script works, the folder ID should be correct."
-    echo "The issue is likely that your token was created before shared drive support was added."
+    echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Shared drive access requires full drive permissions"
+    echo ""
+    echo "Common causes of this error:"
+    echo "• Your authentication token has insufficient permissions (drive.file vs drive scope)"
+    echo "• The folder ID belongs to a shared drive but --shared-drive flag wasn't used"
+    echo "• The folder doesn't exist or you don't have access to it"
+    echo ""
+    echo "To fix: Delete $TOKEN_FILE and re-run the script to get proper permissions."
 }
 
 verify_parent_folder() {
@@ -445,7 +476,8 @@ verify_parent_folder() {
         echo "1. Verify the folder ID is correct: $parent_id"
         echo "2. Check if you have access to this folder"
         echo "3. If it's in a Shared Drive, add --shared-drive flag"
-        echo "4. Try without --parent to upload to your root Drive folder"
+        echo "4. Re-authenticate to get proper permissions (delete $TOKEN_FILE and run again)"
+        echo "5. Try without --parent to upload to your root Drive folder"
         echo ""
         echo "Let's check your accessible shared drives..."
         list_shared_drives
@@ -489,8 +521,21 @@ upload_fasta_files() {
     fi
     
     # Verify parent folder access if specified
-    if ! verify_parent_folder "$PARENT_FOLDER"; then
-        exit 1
+    if [[ -n "$PARENT_FOLDER" ]]; then
+        if ! verify_parent_folder "$PARENT_FOLDER"; then
+            # If shared drive was specified, try without shared drive support as fallback
+            if [[ "$SHARED_DRIVE" == "true" ]]; then
+                echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Shared drive access failed. Retrying without shared drive support..."
+                SHARED_DRIVE=false
+                if ! verify_parent_folder "$PARENT_FOLDER"; then
+                    echo -e "${RED}${ERROR_SYMBOL}${NC} Cannot access parent folder. Uploading to root instead."
+                    PARENT_FOLDER=""
+                fi
+            else
+                echo -e "${RED}${ERROR_SYMBOL}${NC} Cannot access parent folder. Uploading to root instead."
+                PARENT_FOLDER=""
+            fi
+        fi
     fi
     
     # Use parent folder directly for uploads
