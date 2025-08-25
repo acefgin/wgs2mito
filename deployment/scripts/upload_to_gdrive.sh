@@ -29,7 +29,7 @@ DEVICE_AUTH_URL="https://oauth2.googleapis.com/device/code"
 TOKEN_URL="https://oauth2.googleapis.com/token"
 DRIVE_API_BASE="https://www.googleapis.com/drive/v3"
 UPLOAD_API_BASE="https://www.googleapis.com/upload/drive/v3"
-SCOPES="https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive"
+SCOPES="https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/drive.file"
 
 # Colors and symbols (simplified)
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
