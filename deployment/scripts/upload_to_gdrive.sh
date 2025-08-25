@@ -416,11 +416,13 @@ verify_parent_folder() {
     
     local supports_param=""
     if [[ "$SHARED_DRIVE" == "true" ]]; then
-        supports_param="?supportsAllDrives=true"
+        supports_param="?supportsAllDrives=true&fields=id,name,mimeType,parents,capabilities"
+    else
+        supports_param="?fields=id,name,mimeType,parents,capabilities"
     fi
     
     local response=$(curl -s -H "Authorization: Bearer $ACCESS_TOKEN" \
-        "$DRIVE_API_BASE/files/$parent_id$supports_param&fields=id,name,mimeType,parents,capabilities")
+        "$DRIVE_API_BASE/files/$parent_id$supports_param")
     
     local folder_name=$(echo "$response" | jq -r '.name // empty')
     local mime_type=$(echo "$response" | jq -r '.mimeType // empty')
