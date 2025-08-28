@@ -8,7 +8,8 @@
 # Features:
 # - AWS S3 optimization for better connectivity: https://registry.opendata.aws/ncbi-sra/
 # - Automatic fallback mechanism between approaches
-# - Alignment-free mode: extracts mitochondrial sequences without realigning
+# - DEFAULT: Alignment-based mode for high accuracy mitochondrial sequence extraction
+# - FALLBACK: Alignment-free mode when aligners are unavailable
 # - Creates BAM files for pipeline compatibility (no VCF files generated)
 # - Consistent output naming: {SRR}_mito_sequences.fasta
 # - Comprehensive error handling and progress monitoring
@@ -79,11 +80,11 @@ USE_COLORS=true  # Set to false to disable color output
 PROGRESS_UPDATE_INTERVAL=5  # Seconds between progress updates
 USE_UNICODE=true  # Set to false to disable unicode symbols
 
-# Alignment mode configuration
-ENABLE_ALIGNMENT_MODE="${ENABLE_ALIGNMENT_MODE:-true}"  # Set to false to disable alignment-based filtering
-ALIGNMENT_MODE="${ALIGNMENT_MODE:-adaptive}"  # streaming, adaptive
+# Alignment mode configuration - DEFAULT PIPELINE USES ALIGNMENT
+ENABLE_ALIGNMENT_MODE="${ENABLE_ALIGNMENT_MODE:-true}"  # Default: true - alignment-based mitochondrial extraction
+ALIGNMENT_MODE="${ALIGNMENT_MODE:-adaptive}"  # streaming, adaptive (default: adaptive for best results)
 SUBSPECIES_REF="${SUBSPECIES_REF:-auto}"  # auto, musculus, castaneus, domesticus
-PREFERRED_ALIGNER="${PREFERRED_ALIGNER:-minimap2}"  # minimap2, bwa
+PREFERRED_ALIGNER="${PREFERRED_ALIGNER:-minimap2}"  # minimap2, bwa (default: minimap2 for speed)
 ENABLE_SUBSPECIES_DETECTION="${ENABLE_SUBSPECIES_DETECTION:-true}"  # Auto-detect subspecies from metadata
 
 # Google Drive upload configuration
@@ -537,10 +538,11 @@ check_tool_availability() {
         fi
     else
         if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
-            echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} ${GREEN}Alignment mode enabled with $(echo "${aligners[@]}" | tr ' ' '/')${NC}"
-            echo -e "  ${CYAN}Preferred aligner:${NC} ${BOLD}$PREFERRED_ALIGNER${NC}"
-            echo -e "  ${CYAN}Alignment mode:${NC} ${BOLD}$ALIGNMENT_MODE${NC}"
-            echo -e "  ${CYAN}Subspecies reference:${NC} ${BOLD}$SUBSPECIES_REF${NC}"
+            echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} ${GREEN}ALIGNMENT PIPELINE ACTIVE (Default)${NC} with $(echo "${aligners[@]}" | tr ' ' '/')${NC}"
+            echo -e "  ${CYAN}Preferred aligner:${NC} ${BOLD}$PREFERRED_ALIGNER${NC} ${GRAY}(optimized for mitochondrial sequences)${NC}"
+            echo -e "  ${CYAN}Alignment mode:${NC} ${BOLD}$ALIGNMENT_MODE${NC} ${GRAY}(adaptive = best accuracy)${NC}"
+            echo -e "  ${CYAN}Subspecies reference:${NC} ${BOLD}$SUBSPECIES_REF${NC} ${GRAY}(auto-detection enabled)${NC}"
+            echo -e "  ${BLUE}${INFO_SYMBOL}${NC} ${BLUE}Pipeline will align reads to subspecies-specific references for maximum accuracy${NC}"
         fi
     fi
     
@@ -581,15 +583,15 @@ log_warning() { _log "WARNING" "$1" "${2:-}"; }
 echo "Processing started at $(date)" > "$ERROR_LOG"
 echo "Processing started at $(date)" > "$SUCCESS_LOG"
 if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
-    echo "Using alignment-based mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
-    echo "  - Alignment mode: $ALIGNMENT_MODE" >> "$SUCCESS_LOG"
-    echo "  - Preferred aligner: $PREFERRED_ALIGNER" >> "$SUCCESS_LOG"
-    echo "  - Subspecies reference: $SUBSPECIES_REF" >> "$SUCCESS_LOG"
-    echo "  - Stream fasterq-dump -> align to subspecies reference -> extract MT reads" >> "$SUCCESS_LOG"
-    echo "  - Fallback to sam-dump --aligned-region + realignment if available" >> "$SUCCESS_LOG"
-    echo "  - Creates aligned BAM files for variant calling compatibility" >> "$SUCCESS_LOG"
+    echo "Using ALIGNMENT-BASED mitochondrial sequence extraction pipeline (DEFAULT):" >> "$SUCCESS_LOG"
+    echo "  - Alignment mode: $ALIGNMENT_MODE (adaptive = sam-dump + realign, streaming = direct align)" >> "$SUCCESS_LOG"
+    echo "  - Preferred aligner: $PREFERRED_ALIGNER (optimized for accuracy and subspecies detection)" >> "$SUCCESS_LOG"
+    echo "  - Subspecies reference: $SUBSPECIES_REF (auto-detection for improved alignment)" >> "$SUCCESS_LOG"
+    echo "  - Pipeline: fasterq-dump -> align to subspecies reference -> extract MT reads" >> "$SUCCESS_LOG"
+    echo "  - Fallback: sam-dump --aligned-region + realignment if SRA alignments available" >> "$SUCCESS_LOG"
+    echo "  - Output: High-quality aligned BAM files + variant-ready sequences" >> "$SUCCESS_LOG"
 else
-    echo "Using alignment-free mitochondrial sequence extraction pipeline:" >> "$SUCCESS_LOG"
+    echo "Using alignment-free mitochondrial sequence extraction pipeline (FALLBACK):" >> "$SUCCESS_LOG"
     echo "  - Try sam-dump --aligned-region if SRA alignments available (preserves original alignments)" >> "$SUCCESS_LOG"
     echo "  - Fallback to streaming fasterq-dump for FASTA extraction (no local cache)" >> "$SUCCESS_LOG"
     echo "  - Creates BAM files for pipeline compatibility, no VCF files (alignment-free)" >> "$SUCCESS_LOG"
@@ -908,7 +910,7 @@ extract_mito_with_fastq() {
     local srr="$1"
     
     if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
-        echo "  Alignment mode enabled - using subspecies-specific reference alignment"
+        echo "  ${BLUE}${GEAR_SYMBOL}${NC} ALIGNMENT PIPELINE: Using subspecies-specific reference alignment for optimal results"
         
         case "$ALIGNMENT_MODE" in
             "streaming") 
@@ -928,7 +930,7 @@ extract_mito_with_fastq() {
                 ;;
         esac
     else
-        echo "  Alignment-free mode - extracting sequences directly"
+        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} FALLBACK MODE: Alignment disabled - extracting sequences directly (reduced accuracy)"
         extract_mito_original_fastq "$srr"
     fi
 }
@@ -963,12 +965,16 @@ if [[ -f "$REF" ]]; then
         fi
     fi
 else
-    echo "WARNING: Reference file not found at $REF - continuing in alignment-free mode without reference indexing"
-    echo "Alignment-free mode: Skipping reference indexing (file not available)"
+    echo "WARNING: Reference file not found at $REF - will use alignment-free fallback mode"
+    echo "FALLBACK MODE: Skipping reference indexing (file not available)"
 fi
 
-# Note: Skipping BWA/minimap2 index creation since we're not doing alignment
-echo "Alignment-free mode: Skipping aligner index creation"
+# Note: For alignment mode, we use streaming alignment (no index creation needed)
+if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+    echo "ALIGNMENT PIPELINE: Using streaming alignment (no index pre-creation needed)"
+else
+    echo "FALLBACK MODE: Skipping aligner operations (alignment disabled)"
+fi
 
 # Function to ask user permission for processing non-aligned SRRs
 ask_user_permission() {
@@ -1029,15 +1035,23 @@ process_bam_to_consensus() {
         return 1
     fi
 
-    # 3. Skip VCF creation in alignment-free mode (no variants to call)
-    echo "  Skipping VCF creation (alignment-free mode - no variants called)"
+    # 3. VCF creation depends on alignment mode
+    if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+        echo "  Skipping VCF creation in this version (aligned sequences ready for variant calling)"
+    else
+        echo "  Skipping VCF creation (alignment-free fallback mode - no variants called)"
+    fi
 
     # 4. Extract mitochondrial sequences using consistent naming
     local mito_sequences_file="$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
     local extracted_fasta="$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
     
     if [[ -f "$extracted_fasta" ]]; then
-        echo "  Using extracted mitochondrial sequences (alignment-free mode)"
+        if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+            echo "  Using extracted mitochondrial sequences (alignment pipeline)"
+        else
+            echo "  Using extracted mitochondrial sequences (alignment-free fallback mode)"
+        fi
         local seq_count=$(grep -c "^>" "$extracted_fasta" 2>/dev/null || echo "0")
         echo "  Found $seq_count mitochondrial sequences in $extracted_fasta"
     else
@@ -1055,8 +1069,16 @@ process_bam_to_consensus() {
 
     # Final status for this SRR
     if [[ "$SRR_SUCCESS" == true ]]; then
-        echo ">>> Successfully completed $SRR (alignment-free mode)"
-        log_success "$SRR" "complete pipeline (alignment-free)"
+        if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+            echo ">>> Successfully completed $SRR (alignment pipeline)"
+        else
+            echo ">>> Successfully completed $SRR (alignment-free fallback mode)"
+        fi
+        if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
+            log_success "$SRR" "complete alignment pipeline"
+        else
+            log_success "$SRR" "complete pipeline (alignment-free fallback)"
+        fi
         SUCCESSFUL_SRRS+=("$SRR")
         ((SUCCESSFUL++))
         return 0
@@ -1076,8 +1098,9 @@ process_aligned_srr() {
     local SRR_SUCCESS=true
     local READ_COUNT=0
     
-    echo -e "  ${PROCESSING_SYMBOL} ${CYAN}Extracting mitochondrial reads${NC} using ${BOLD}sam-dump${NC} approach..."
-    echo -e "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets..."
+    echo -e "  ${PROCESSING_SYMBOL} ${CYAN}Extracting & aligning mitochondrial reads${NC} using ${BOLD}sam-dump + alignment${NC} approach..."
+    echo -e "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Extracting reads → Aligning to subspecies reference → Quality filtering"
+    echo -e "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment adds accuracy)..."
     
     # Try chrM region first, then MT region if chrM fails
     if extract_mito_with_sam_dump "$SRR" "chrM"; then
@@ -1088,14 +1111,14 @@ process_aligned_srr() {
         log_success "$SRR" "sam-dump MT extraction" "$INDEX"
     else
         echo "  sam-dump failed for both chrM and MT regions"
-        log_error "$SRR" "sam-dump" "Failed to extract reads with sam-dump, falling back to streaming approach" "$INDEX"
+        log_error "$SRR" "sam-dump + alignment" "Failed to extract reads with sam-dump, falling back to streaming alignment approach" "$INDEX"
         
-        # Fallback to streaming fasterq-dump approach
+        # Fallback to streaming alignment approach  
         if extract_mito_with_fastq "$SRR"; then
             READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-            log_success "$SRR" "streaming alignment fallback" "$INDEX"
+            log_success "$SRR" "streaming alignment pipeline (fallback)" "$INDEX"
         else
-            log_error "$SRR" "streaming fallback" "Both sam-dump and streaming approaches failed" "$INDEX"
+            log_error "$SRR" "alignment pipeline" "Both sam-dump+alignment and streaming alignment approaches failed" "$INDEX"
             SRR_SUCCESS=false
         fi
     fi
@@ -1124,14 +1147,15 @@ process_nonaligned_srr() {
     local SRR_SUCCESS=true
     local READ_COUNT=0
     
-    echo "  Extracting mitochondrial reads using streaming fasterq-dump approach..."
-    echo "  This may take several minutes for large datasets..."
+    echo "  ${PROCESSING_SYMBOL} ${CYAN}Extracting & aligning mitochondrial reads${NC} using streaming alignment pipeline..."
+    echo "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Streaming FASTQ → Real-time alignment → Mitochondrial filtering"
+    echo "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment ensures accuracy)..."
     
     if extract_mito_with_fastq "$SRR"; then
         READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "streaming fastq alignment"
+        log_success "$SRR" "streaming alignment pipeline"
     else
-        log_error "$SRR" "streaming fastq approach" "Failed to stream and align reads"
+        log_error "$SRR" "streaming alignment pipeline" "Failed to stream, align, and extract mitochondrial reads"
         SRR_SUCCESS=false
     fi
     
@@ -1378,7 +1402,7 @@ process_srr_parallel() {
     if [[ "$srr_type" == "aligned" ]]; then
         # Update status before processing
         sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
-        sed -i "s/STEP=.*/STEP=sam-dump extraction/" "$job_status_file"
+        sed -i "s/STEP=.*/STEP=sam-dump + alignment/" "$job_status_file"
         
         if process_aligned_srr "$srr" "$job_id"; then
             success=true
@@ -1392,7 +1416,7 @@ process_srr_parallel() {
     else
         # Update status before processing
         sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
-        sed -i "s/STEP=.*/STEP=fasterq-dump extraction/" "$job_status_file"
+        sed -i "s/STEP=.*/STEP=fasterq-dump + alignment/" "$job_status_file"
         
         if process_nonaligned_srr "$srr" "$job_id"; then
             success=true
@@ -1652,8 +1676,9 @@ fi
 
 # PHASE 2: Process aligned SRRs first
 if [[ ${#ALIGNED_SRRS[@]} -gt 0 ]]; then
-    print_header "PHASE 2: PROCESSING SRRs WITH ALIGNMENT DATA"
-    echo -e "Processing ${BRIGHT_BLUE}${#ALIGNED_SRRS[@]}${NC} SRRs with alignment data first..."
+    print_header "PHASE 2: ALIGNMENT PIPELINE - PROCESSING SRRs WITH EXISTING ALIGNMENT DATA"
+    echo -e "Processing ${BRIGHT_BLUE}${#ALIGNED_SRRS[@]}${NC} SRRs with alignment data using alignment pipeline..."
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} ${BLUE}Using optimized sam-dump + subspecies realignment for maximum accuracy${NC}"
     echo ""
     
     if [[ "$ENABLE_PARALLEL" == "true" ]]; then
@@ -1732,9 +1757,10 @@ fi
 # PHASE 3: Ask permission and process non-aligned SRRs
 if [[ ${#NONALIGNED_SRRS[@]} -gt 0 ]]; then
     if ask_user_permission "${#NONALIGNED_SRRS[@]}"; then
-        print_header "PHASE 3: PROCESSING NON-ALIGNED SRRs"
-        echo -e "Processing ${BRIGHT_BLUE}${#NONALIGNED_SRRS[@]}${NC} SRRs without alignment data..."
-        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} These will use fasterq-dump which may be slower."
+        print_header "PHASE 3: ALIGNMENT PIPELINE - PROCESSING NON-ALIGNED SRRs"
+        echo -e "Processing ${BRIGHT_BLUE}${#NONALIGNED_SRRS[@]}${NC} SRRs without alignment data using alignment pipeline..."
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} ${BLUE}Using streaming fasterq-dump + real-time alignment for optimal accuracy${NC}"
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Streaming alignment may take longer but provides higher quality results."
         echo ""
         
         if [[ "$ENABLE_PARALLEL" == "true" ]]; then

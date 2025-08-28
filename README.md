@@ -76,28 +76,171 @@ rodent_mt_seq/
 └── docs/                 # Help documentation
 ```
 
-## 🔄 How It Works
+## 🔄 How the Pipeline Works
+
+The pipeline uses a sophisticated three-phase approach to extract mitochondrial DNA sequences with maximum efficiency and accuracy.
+
+### 🧠 Intelligent Processing Strategy
+
+The pipeline automatically chooses the best approach for each sample:
 
 ```
-Your sample list (accession list) →
-Download sequencing data →
-Find mitochondrial reads →
-Align to mouse reference →
-Create FASTA sequences →
-Done!
+Phase 1: Scan & Classify →
+Phase 2: Process "Aligned" Samples →
+Phase 3: Process "Non-aligned" Samples →
+Results!
 ```
 
-### Two Processing Modes
+### 📋 Three-Phase Processing
 
-**Default Mode (Recommended)**
-- Aligns reads to subspecies-specific mouse references
-- Better for genetic analysis and finding variants
-- Takes 10-30 minutes per sample
+#### **Phase 1: Sample Classification**
+- Scans each SRR accession to check if alignment data already exists
+- Separates samples into two groups:
+  - **"Aligned"**: Have existing alignment data (faster processing)
+  - **"Non-aligned"**: Need full download and alignment (slower but complete)
 
-**Fast Mode** 
-- Just extracts sequences without alignment
-- Faster but less detailed
-- Takes 5-15 minutes per sample
+#### **Phase 2: Process Aligned Samples**
+For samples with existing alignments:
+1. Use `sam-dump --aligned-region` to extract mitochondrial reads
+2. Realign to subspecies-specific reference for accuracy
+3. Filter and process aligned reads
+4. Generate BAM and FASTA outputs
+
+#### **Phase 3: Process Non-aligned Samples** 
+For samples without alignments:
+1. Stream download with `fasterq-dump`
+2. Real-time alignment using `minimap2`
+3. Filter mitochondrial reads during alignment
+4. Generate BAM and FASTA outputs
+
+### 🎯 Two Processing Modes
+
+#### **Alignment Mode (Default - Recommended)**
+```bash
+ENABLE_ALIGNMENT_MODE=true  # Default setting
+```
+**What it does:**
+- Aligns all reads to subspecies-specific mouse references
+- Automatic subspecies detection (musculus, castaneus, domesticus)
+- Better quality control and accuracy
+- Ready for variant calling and detailed analysis
+
+**Processing flow:**
+```
+SRR Input → Check alignment data → 
+├─ Has alignments: sam-dump + realign to subspecies reference
+└─ No alignments: fasterq-dump + streaming alignment
+→ Quality filtering → BAM + FASTA output
+```
+
+**Time:** 10-30 minutes per sample  
+**Best for:** Research, variant analysis, population genetics
+
+#### **Alignment-Free Mode (Fast)**
+```bash
+ENABLE_ALIGNMENT_MODE=false
+```
+**What it does:**
+- Extracts sequences without realignment
+- Uses existing alignments when available
+- Faster processing with reduced accuracy
+- Good for preliminary analysis
+
+**Processing flow:**
+```
+SRR Input → Check alignment data →
+├─ Has alignments: sam-dump --aligned-region (preserve original)
+└─ No alignments: fasterq-dump → direct FASTA conversion
+→ BAM + FASTA output
+```
+
+**Time:** 5-15 minutes per sample  
+**Best for:** Quick extraction, preliminary screening
+
+### 🔧 Adaptive Strategies
+
+#### **Alignment Mode Strategies:**
+- **Adaptive (Default)**: Try sam-dump first, fallback to streaming alignment
+- **Streaming**: Direct fasterq-dump + real-time alignment
+
+#### **Intelligent Fallbacks:**
+- If subspecies reference missing → use default reference
+- If aligner unavailable → automatic fallback to alignment-free mode
+- If sam-dump fails → fallback to streaming methods
+- Multiple region attempts (chrM, MT) for maximum compatibility
+
+### 🚀 Performance Features
+
+#### **Parallel Processing:**
+- Processes multiple samples simultaneously
+- Configurable job count: `PARALLEL_JOBS=8`
+- Real-time progress monitoring
+- Thread-safe counter management
+
+#### **AWS Optimization:**
+- Direct S3 access to SRA data: `s3://sra-pub-run-odp/`
+- Mounted volume caching for better performance
+- Streaming processing to minimize storage usage
+
+#### **Smart Resource Management:**
+- Automatic temp directory setup on large storage
+- Process-specific cache directories
+- Comprehensive cleanup on completion or failure
+
+### 🔬 Technical Implementation Details
+
+#### **Subspecies Reference Selection:**
+The pipeline automatically selects the most appropriate mouse reference genome:
+
+```bash
+# Automatic detection from sample names
+SUBSPECIES_REF=auto          # Default - detects from SRR metadata
+SUBSPECIES_REF=musculus      # M.m.musculus (lab mice)
+SUBSPECIES_REF=castaneus     # M.m.castaneus (Southeast Asian)
+SUBSPECIES_REF=domesticus    # M.m.domesticus (Western European)
+```
+
+#### **Alignment Strategies:**
+
+**1. Adaptive Mode (Default):**
+```bash
+ALIGNMENT_MODE=adaptive
+```
+- First attempts: `sam-dump --aligned-region chrM/MT`
+- Extract existing alignments → convert to FASTQ → realign to subspecies reference
+- Fallback: Direct streaming alignment if sam-dump fails
+
+**2. Streaming Mode:**
+```bash
+ALIGNMENT_MODE=streaming  
+```
+- Direct: `fasterq-dump --stdout | minimap2 | samtools view`
+- Real-time processing without intermediate files
+- Lower storage requirements
+
+#### **Quality Control Pipeline:**
+1. **Read Filtering**: Remove unmapped reads (`samtools view -F 4`)
+2. **Region Filtering**: Extract mitochondrial regions only
+3. **Sorting & Indexing**: Create sorted BAM with index
+4. **Sequence Extraction**: Convert to FASTA with consistent naming
+
+#### **Error Handling & Recovery:**
+- **Multiple region attempts**: Try both `chrM` and `MT` region names
+- **Tool availability checks**: Automatic fallbacks when tools are missing
+- **Process monitoring**: Real-time progress tracking with stall detection
+- **Cleanup on failure**: Remove partial files, preserve successful results
+
+#### **Output File Structure:**
+```
+results/
+├── bam/
+│   ├── SRR123456_mito.bam          # Sorted, indexed BAM
+│   └── SRR123456_mito.bam.bai      # BAM index
+├── mito_fasta/
+│   └── SRR123456.fasta  # Mitochondrial sequences
+├── processing_success.log          # Success log
+└── processing_errors.log          # Error log
+```
 
 ## ⚙️ Configuration
 
@@ -146,6 +289,52 @@ After processing, you'll find:
 - **FASTA files**: `results/mito_fasta/{sample}_mito_sequences.fasta`
 - **BAM files**: `results/bam/{sample}_mito.bam` (aligned reads)
 - **Logs**: `results/processing_success.log` and `processing_errors.log`
+
+### 📈 Monitoring Pipeline Progress
+
+#### **Real-time Progress Tracking:**
+The pipeline provides detailed progress information:
+
+```bash
+# Sequential processing shows:
+[Job 1] Processing SRR123456 (aligned 1/5, total 1)
+  ● Extracting & aligning mitochondrial reads using sam-dump + alignment approach
+  Progress: 2.3MB ✓ (growing)
+  ✓ Successfully extracted 1,247 mitochondrial reads
+
+# Parallel processing shows:
+Status: ✓ 3 | ✗ 0 | ⟳ 2 active | Time: 5m 23s
+  Job 1: SRR123456 → sam-dump + alignment → sample.bam (2.3MB)
+  Job 2: SRR789012 → fasterq-dump + alignment → starting...
+```
+
+#### **Log File Details:**
+- **Success Log**: Timestamps, processing modes, read counts
+- **Error Log**: Detailed error messages, troubleshooting info
+- **Individual Job Logs**: For parallel processing debugging
+
+### 🔍 Pipeline Decision Logic
+
+The pipeline makes intelligent decisions based on data availability:
+
+```
+For each SRR accession:
+├─ Check: Does alignment data exist?
+│  ├─ YES → "Aligned" group → Use sam-dump (Phase 2)
+│  └─ NO → "Non-aligned" group → Use fasterq-dump (Phase 3)
+│
+├─ Check: Is alignment mode enabled?
+│  ├─ YES → Align to subspecies reference
+│  └─ NO → Extract sequences directly (faster)
+│
+├─ Check: Which subspecies reference?
+│  ├─ Auto → Detect from sample name/metadata
+│  └─ Manual → Use specified reference
+│
+└─ Check: Which alignment strategy?
+   ├─ Adaptive → Try sam-dump first, fallback to streaming
+   └─ Streaming → Direct fasterq-dump + minimap2
+```
 
 ## 🛠 Common Problems & Solutions
 
