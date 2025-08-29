@@ -113,7 +113,7 @@ show_parallel_progress() {
         # Count output files for additional progress visibility
         local output_files=$(find "$OUTDIR/mito_fasta" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
         
-        # Update progress display every 2 seconds with timestamp validation for accuracy
+        # Update progress display every 10 seconds with timestamp validation for accuracy
         dots_count=$(((dots_count + 1) % 4))
         local dots=$(printf "%.*s" $dots_count "...")
         
@@ -200,7 +200,7 @@ show_parallel_progress() {
             last_completed=$completed
         fi
         
-        sleep 2
+        sleep 10
     done
     
     # Final status
