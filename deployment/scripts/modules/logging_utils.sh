@@ -289,3 +289,9 @@ export -f atomic_increment
 export -f atomic_append
 export -f update_job_status
 export -f finalize_logs
+
+# Export helper functions for parallel processing
+export -f _get_file_size
+export -f _get_human_size  
+export -f _update_parallel_status
+export -f _finalize_monitoring
