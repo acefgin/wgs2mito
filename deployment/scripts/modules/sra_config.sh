@@ -96,12 +96,14 @@ check_sra_alignments() {
     
     # Check if sam-dump header extraction works (fast test)
     echo "  Testing sam-dump header extraction..."
-    if timeout 10 sam-dump --header "$srr" 2>/dev/null | head -10 | grep -q "@SQ\|@HD"; then
-        echo "  SRA alignments detected for $srr (sam-dump header works)"
+    # Test if sam-dump can access this SRR and has @SQ headers
+    if timeout 10 sam-dump -r "$srr" 2>/dev/null | head -100 | grep -q "^@SQ"; then
+        echo "  ✓ Has alignment data → will use sam-dump approach"
         return 0
+    else
+        echo "  ✗ No alignment data → will require fasterq-dump approach"
+        return 1
     fi
-
-    return 0
 }
 
 cleanup_failed_srr() {
