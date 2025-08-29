@@ -98,9 +98,9 @@ RUN mkdir -p /pipeline/{data,results,reference,scripts,logs,config} && \
 # Copy pipeline scripts (relative paths from deployment directory)
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_aws.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/upload_to_gdrive.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/container_entrypoint.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/monitor_container.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/benchmark_container.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/container_entrypoint.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/monitor_container.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/benchmark_container.sh /pipeline/scripts/
 
 # Copy reference genome file
 COPY --chown=$MAMBA_USER:$MAMBA_USER reference/reference_mt.fasta /pipeline/reference/

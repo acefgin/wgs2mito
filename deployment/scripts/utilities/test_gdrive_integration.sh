@@ -8,8 +8,8 @@ echo "==============================="
 
 # Check if upload script exists and is executable
 SCRIPT_DIR="$(dirname "$0")"
-UPLOAD_SCRIPT="$SCRIPT_DIR/upload_to_gdrive.sh"
-MAIN_SCRIPT="$SCRIPT_DIR/seqGet_aws.sh"
+UPLOAD_SCRIPT="$SCRIPT_DIR/../upload_to_gdrive.sh"
+MAIN_SCRIPT="$SCRIPT_DIR/../seqGet_aws.sh"
 
 echo "1. Checking script availability..."
 if [[ -f "$UPLOAD_SCRIPT" ]]; then
