@@ -1190,17 +1190,27 @@ process_nonaligned_srr() {
 # Helper functions for monitoring
 _get_file_size() {
     local file="$1"
-    [[ -f "$file" ]] && stat -f%z "$file" 2>/dev/null || stat -c%s "$file" 2>/dev/null || echo "0"
+    if [[ -f "$file" ]]; then
+        # Linux stat command (prefer this for consistency)
+        stat -c%s "$file" 2>/dev/null || stat -f%z "$file" 2>/dev/null || echo "0"
+    else
+        echo "0"
+    fi
 }
 
 _get_human_size() {
     local file="$1"
-    [[ -f "$file" ]] && ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0"
+    if [[ -f "$file" ]]; then
+        ls -lh "$file" 2>/dev/null | awk '{print $5}' || echo "0"
+    else
+        echo "0"
+    fi
 }
 
 _update_parallel_status() {
     local file="$1" human_size="$2" current_time="$3" last_status_update="$4"
-    if [[ $((current_time - last_status_update)) -ge 2 ]]; then
+    # Update every 10 seconds for balanced performance and visibility
+    if [[ $((current_time - last_status_update)) -ge 10 ]]; then
         update_job_status "CURRENT_FILE" "$(basename "$file")"
         update_job_status "CURRENT_SIZE" "$human_size"
         echo "$current_time"
@@ -1255,6 +1265,8 @@ monitor_progress() {
     
     # Initialize monitoring
     echo "[$(date '+%H:%M:%S')] ${progress_prefix}Starting monitoring: $description" >> "$progress_log"
+    echo "[DEBUG] monitor_progress: file=$file, pid=$pid, has_job_status_file=$has_job_status_file" >> "$progress_log"
+    echo "[DEBUG] monitor_progress: JOB_STATUS_FILE=${JOB_STATUS_FILE:-unset}" >> "$progress_log"
     
     if [[ "$has_job_status_file" == true ]]; then
         echo "[INFO] monitor_progress: Using parallel mode with job status file" >> "$progress_log"
@@ -1266,6 +1278,7 @@ monitor_progress() {
     
     # Main monitoring loop
     local last_size=0 stall_count=0 last_update=0 last_status_update=0
+    local start_time=$(date +%s)
     
     while kill -0 "$pid" 2>/dev/null; do
         local current_time=$(date +%s)
@@ -1274,12 +1287,17 @@ monitor_progress() {
             local current_size=$(_get_file_size "$file")
             local human_size=$(_get_human_size "$file")
             
+            # Debug logging for first few iterations
+            if [[ $((current_time - start_time)) -le 30 ]]; then
+                echo "[DEBUG] monitor_progress: file exists, current_size=$current_size, human_size=$human_size, last_size=$last_size" >> "$progress_log"
+            fi
+            
             # Update job status for parallel mode
             [[ "$has_job_status_file" == true ]] && last_status_update=$(_update_parallel_status "$file" "$human_size" "$current_time" "$last_status_update")
             
             if [[ "$current_size" -gt "$last_size" ]]; then
-                # Log progress changes (throttled)
-                if [[ $((current_time - last_update)) -ge 15 ]]; then
+                # Log progress changes every 10 seconds for balanced logging frequency
+                if [[ $((current_time - last_update)) -ge 10 ]]; then
                     echo "[$(date '+%H:%M:%S')] ${progress_prefix}Progress: $human_size (growing)" >> "$progress_log"
                     last_update=$current_time
                 fi
@@ -1298,6 +1316,9 @@ monitor_progress() {
             fi
         else
             # File not created yet
+            if [[ $((current_time - start_time)) -le 30 ]]; then
+                echo "[DEBUG] monitor_progress: file does not exist yet: $file" >> "$progress_log"
+            fi
             [[ "$has_job_status_file" == true ]] && { update_job_status "CURRENT_FILE" "waiting..."; update_job_status "CURRENT_SIZE" "0"; }
             [[ "$has_job_status_file" == false && "$USE_COLORS" == "true" ]] && printf "\r${CLEAR_LINE}  ${BLUE}Progress:${NC} ${YELLOW}Waiting for file...${NC} ${YELLOW}●${NC}"
         fi
@@ -1366,6 +1387,15 @@ update_job_status() {
             sed -i "s|^${key}=.*|${key}=${value}|" "$JOB_STATUS_FILE"
         else
             echo "${key}=${value}" >> "$JOB_STATUS_FILE"
+        fi
+        # Debug logging for CURRENT_SIZE updates
+        if [[ "$key" == "CURRENT_SIZE" && -n "${JOB_LOG:-}" ]]; then
+            echo "[DEBUG] update_job_status: Updated $key=$value in $JOB_STATUS_FILE" >> "${JOB_LOG}"
+        fi
+    else
+        # Debug logging when job status file is not available
+        if [[ "$key" == "CURRENT_SIZE" && -n "${JOB_LOG:-}" ]]; then
+            echo "[DEBUG] update_job_status: Cannot update $key=$value - JOB_STATUS_FILE=${JOB_STATUS_FILE:-unset}" >> "${JOB_LOG}"
         fi
     fi
 }
@@ -1527,8 +1557,8 @@ show_parallel_progress() {
             printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s $dots"
         fi
         
-        # Show active job details - find currently active jobs
-        local active_jobs=$(find "$TMPDIR" -name "job_*_status.txt" -type f -exec grep -l "STATUS=processing" {} \; 2>/dev/null | head -3)
+        # Show active job details - find currently active jobs (show all active jobs)
+        local active_jobs=$(find "$TMPDIR" -name "job_*_status.txt" -type f -exec grep -l "STATUS=processing" {} \; 2>/dev/null)
         if [[ -n "$active_jobs" ]] && [[ $active -gt 0 ]]; then
             printf "\n"
             echo "$active_jobs" | while read -r status_file; do
@@ -1577,7 +1607,7 @@ show_parallel_progress() {
         # Show recent activity from job logs
         if [[ $completed -gt $last_completed ]]; then
             printf "\n"
-            local recent_logs=$(find "$TMPDIR" -name "job_*_success.log" -type f -newer "$TMPDIR/.progress_marker" 2>/dev/null || find "$TMPDIR" -name "job_*_success.log" -type f -mmin -1 2>/dev/null | head -3)
+            local recent_logs=$(find "$TMPDIR" -name "job_*_success.log" -type f -newer "$TMPDIR/.progress_marker" 2>/dev/null || find "$TMPDIR" -name "job_*_success.log" -type f -mmin -1 2>/dev/null)
             if [[ -n "$recent_logs" ]]; then
                 echo "$recent_logs" | while read -r log_file; do
                     if [[ -f "$log_file" ]]; then
