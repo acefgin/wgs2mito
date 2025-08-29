@@ -82,7 +82,7 @@ cleanup_sra_cache() {
     echo "  SRA cache cleanup completed (kept permanent cache on mounted volume)"
 }
 
-# Function to check if SRA alignments are available
+# Function to check if SRA alignments are available and cache header info
 check_sra_alignments() {
     local srr="$1"
     echo "  Checking if SRA alignments are available for $srr..."
@@ -107,13 +107,28 @@ check_sra_alignments() {
         return 0  # Assume alignments available, let processing handle fallback
     fi
     
-    # Fast alignment check using the proven method from seqGet.sh
+    # Single sam-dump header check - cache results for later use
     echo "  ${BLUE}${INFO_SYMBOL}${NC} Testing sam-dump header extraction (quick test)..."
     
-    # Method: Quick header test with 60-second timeout (proven working in seqGet.sh)
-    if timeout 60 sam-dump -r "$srr" 2>/dev/null | head -10 | grep -q "@SQ\|@HD"; then
-        echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA alignments detected for $srr (sam-dump header works)"
-        return 0
+    # Create cache directory if it doesn't exist
+    mkdir -p "${TMPDIR}/header_cache"
+    local header_cache="${TMPDIR}/header_cache/${srr}_header.sam"
+    
+    # Method: Single header extraction with 60-second timeout, cache for later use
+    if timeout 150 sam-dump -r "$srr" 2>/dev/null | head -100 > "$header_cache" && [[ -s "$header_cache" ]]; then
+        # Check if header contains alignment indicators
+        if grep -q "@SQ\|@HD" "$header_cache"; then
+            echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA alignments detected for $srr (sam-dump header works)"
+            # Export cache location for later use by detect_mito_contigs
+            export "HEADER_CACHE_${srr//-/_}"="$header_cache"
+            return 0
+        else
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extracted but no alignment indicators found"
+            rm -f "$header_cache"
+        fi
+    else
+        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction failed or empty"
+        rm -f "$header_cache"
     fi
     
     # Conservative assumption for known working datasets (based on seqGet.sh logic)
@@ -132,6 +147,15 @@ cleanup_failed_srr() {
     # Clean up any SRA cache files that might have been created for this SRR
     rm -f "${SRA_CACHE_DIR}/${srr}"* 2>/dev/null || true
     rm -rf "./sra/${srr}"* 2>/dev/null || true
+    # Clean up cached header file
+    rm -f "${TMPDIR}/header_cache/${srr}_header.sam" 2>/dev/null || true
+}
+
+# Function to clean up cached headers for successful SRRs
+cleanup_header_cache() {
+    local srr="$1"
+    rm -f "${TMPDIR}/header_cache/${srr}_header.sam" 2>/dev/null || true
+    unset "HEADER_CACHE_${srr//-/_}" 2>/dev/null || true
 }
 
 # Function to ask user permission for processing non-aligned SRRs
@@ -171,5 +195,6 @@ export -f setup_sra_configuration
 export -f cleanup_sra_cache
 export -f check_sra_alignments
 export -f cleanup_failed_srr
+export -f cleanup_header_cache
 export -f ask_user_permission
 export -f initialize_sra
