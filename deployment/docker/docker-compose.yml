@@ -28,6 +28,7 @@ services:
     # Volume mounts
     volumes:
       # Data directories
+      - ${DATA_DIR:-./data}:/data:ro
       - ${DATA_DIR:-./data}:/pipeline/data:ro
       - ${RESULTS_DIR:-./results}:/pipeline/results
       - ${MOUNT_DATA:-/mnt/data}:/mnt/data
@@ -51,7 +52,7 @@ services:
           cpus: '1.0'
     
     # Command to run (can be overridden)
-    command: ["/pipeline/data/srr_list.txt"]
+    command: ["/data/accession_lst.txt"]
 
   # Optional: Monitoring service
   monitoring:
