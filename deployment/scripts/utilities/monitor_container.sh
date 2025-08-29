@@ -19,58 +19,25 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 BOLD='\033[1m'
 
+# Simplified header function (unused now)
 print_header() {
-    echo -e "${CYAN}========================================${NC}"
-    echo -e "${CYAN}📊 Container Pipeline Monitor${NC}"
-    echo -e "${CYAN}========================================${NC}"
+    echo -e "${CYAN}Pipeline Job Monitor${NC}"
 }
 
 get_container_stats() {
     local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     
-    # CPU usage
-    local cpu_usage=$(top -bn1 | grep "Cpu(s)" | awk '{print $2}' | sed 's/%us,//')
-    
-    # Memory usage
-    local memory_usage=$(free | grep Mem | awk '{printf "%.1f", ($3/$2) * 100.0}')
-    local memory_total=$(free -h | grep Mem | awk '{print $2}')
-    local memory_used=$(free -h | grep Mem | awk '{print $3}')
-    
-    # Disk usage
-    local disk_usage=$(df /pipeline | tail -1 | awk '{print $5}' | sed 's/%//')
-    local disk_total=$(df -h /pipeline | tail -1 | awk '{print $2}')
-    local disk_used=$(df -h /pipeline | tail -1 | awk '{print $3}')
-    
-    # Process count
-    local total_processes=$(ps aux | wc -l)
+    # Only collect pipeline process count for simplified monitoring
     local pipeline_processes=$(ps aux | grep -E "(parallel|sam-dump|fasterq-dump|bwa|samtools)" | grep -v grep | wc -l)
     
-    # Network I/O (if available)
-    local network_rx=$(cat /proc/net/dev | grep eth0 | awk '{print $2}' || echo "0")
-    local network_tx=$(cat /proc/net/dev | grep eth0 | awk '{print $10}' || echo "0")
+    echo "$timestamp,$pipeline_processes" >> "$LOG_FILE"
     
-    echo "$timestamp,$cpu_usage,$memory_usage,$disk_usage,$total_processes,$pipeline_processes,$network_rx,$network_tx" >> "$LOG_FILE"
-    
-    # Create JSON metrics for external consumption
+    # Simplified JSON metrics
     cat > "$METRICS_FILE" << EOF
 {
     "timestamp": "$timestamp",
-    "container_stats": {
-        "cpu_usage_percent": $cpu_usage,
-        "memory_usage_percent": $memory_usage,
-        "memory_used": "$memory_used",
-        "memory_total": "$memory_total",
-        "disk_usage_percent": $disk_usage,
-        "disk_used": "$disk_used",
-        "disk_total": "$disk_total"
-    },
     "processes": {
-        "total": $total_processes,
         "pipeline_active": $pipeline_processes
-    },
-    "network": {
-        "rx_bytes": $network_rx,
-        "tx_bytes": $network_tx
     }
 }
 EOF
@@ -98,85 +65,25 @@ get_pipeline_stats() {
 }
 
 display_monitor() {
+    echo -e "${CYAN}Starting Pipeline Job Monitor${NC}"
+    echo -e "Monitoring sub-job status every ${MONITOR_INTERVAL} seconds..."
+    echo ""
+    
     while true; do
-        clear
-        print_header
+        local timestamp=$(date '+%H:%M:%S')
         
-        local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
-        echo -e "${BLUE}Last update: $timestamp${NC}"
-        echo ""
-        
-        # System resources
-        echo -e "${BOLD}📊 System Resources${NC}"
-        echo -e "${CYAN}CPU Usage:${NC}"
-        top -bn1 | grep "Cpu(s)" | awk '{printf "  %s %s %s %s\n", $2, $3, $4, $5}'
-        
-        echo -e "${CYAN}Memory Usage:${NC}"
-        free -h | grep "Mem:" | awk '{printf "  Used: %s/%s (%.1f%%)\n", $3, $2, ($3/$2)*100}'
-        
-        echo -e "${CYAN}Disk Usage:${NC}"
-        df -h /pipeline | tail -1 | awk '{printf "  Used: %s/%s (%s)\n", $3, $2, $5}'
-        
-        # Pipeline status
-        echo -e "\n${BOLD}🧬 Pipeline Status${NC}"
+        # Pipeline job status
         local pipeline_stats=$(get_pipeline_stats)
         IFS=',' read -r completed failed running mito_fasta_files bam_files vcf_files <<< "$pipeline_stats"
         
-        echo -e "${CYAN}Job Status:${NC}"
-        echo -e "  ${GREEN}Completed: $completed${NC}"
-        echo -e "  ${RED}Failed: $failed${NC}"
-        echo -e "  ${YELLOW}Running: $running${NC}"
+        echo -e "${timestamp} - ${GREEN}Completed: $completed${NC} | ${RED}Failed: $failed${NC} | ${YELLOW}Running: $running${NC} | Output files: $mito_fasta_files"
         
-        echo -e "${CYAN}Output Files:${NC}"
-        echo -e "  Mitochondrial sequences: $mito_fasta_files"
-        echo -e "  BAM files: $bam_files"
-        echo -e "  VCF files: 0 (alignment-free mode)"
-        
-        # Active processes
-        echo -e "\n${BOLD}🔄 Active Processes${NC}"
-        local active_pipeline=$(ps aux | grep -E "(parallel|sam-dump|fasterq-dump|bwa|samtools)" | grep -v grep)
+        # Show active pipeline processes if any
+        local active_pipeline=$(ps aux | grep -E "(sam-dump|fasterq-dump|parallel)" | grep -v grep)
         if [[ -n "$active_pipeline" ]]; then
-            echo -e "${CYAN}Pipeline processes:${NC}"
-            echo "$active_pipeline" | head -5 | awk '{printf "  %s (PID: %s, CPU: %s%%)\n", $11, $2, $3}'
-            
             local process_count=$(echo "$active_pipeline" | wc -l)
-            if [[ $process_count -gt 5 ]]; then
-                echo -e "  ... and $((process_count - 5)) more processes"
-            fi
-        else
-            echo -e "  ${GRAY}No active pipeline processes${NC}"
+            echo "  Active processes: $process_count pipeline jobs running"
         fi
-        
-        # Recent activity
-        echo -e "\n${BOLD}📝 Recent Activity${NC}"
-        if [[ -f "/pipeline/results/aws_performance.log" ]]; then
-            echo -e "${CYAN}Recent completions:${NC}"
-            tail -3 /pipeline/results/aws_performance.log | grep "SUCCESS" | sed 's/^/  /' || echo "  No recent completions"
-            
-            echo -e "${CYAN}Recent errors:${NC}"
-            tail -3 /pipeline/results/aws_performance.log | grep "ERROR" | sed 's/^/  /' || echo "  No recent errors"
-        else
-            echo -e "  No activity logs found"
-        fi
-        
-        # AWS status (if available)
-        if [[ "${AWS_AVAILABLE:-false}" == "true" ]]; then
-            echo -e "\n${BOLD}☁️  AWS Status${NC}"
-            echo -e "${CYAN}Region:${NC} ${AWS_DEFAULT_REGION:-unknown}"
-            
-            if [[ "${RUNNING_IN_ECS:-false}" == "true" ]]; then
-                echo -e "${CYAN}Environment:${NC} AWS ECS/Fargate"
-            elif [[ "${RUNNING_IN_EC2:-false}" == "true" ]]; then
-                echo -e "${CYAN}Environment:${NC} AWS EC2"
-            else
-                echo -e "${CYAN}Environment:${NC} Container (AWS credentials available)"
-            fi
-        fi
-        
-        echo -e "\n${GRAY}Press Ctrl+C to exit monitoring${NC}"
-        
-        # Collect stats for logging
-        get_container_stats
         
         sleep $MONITOR_INTERVAL
     done
@@ -224,7 +131,7 @@ main() {
     
     # Initialize log files
     mkdir -p /pipeline/logs
-    echo "timestamp,cpu_usage,memory_usage,disk_usage,total_processes,pipeline_processes,network_rx,network_tx" > "$LOG_FILE"
+    echo "timestamp,pipeline_processes" > "$LOG_FILE"
     
     case "$mode" in
         "display"|"monitor")

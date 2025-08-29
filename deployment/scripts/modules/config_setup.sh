@@ -2,22 +2,90 @@
 # Configuration and Environment Setup Module
 # Handles all configuration variables, directory setup, and environment initialization
 
+# Load mm10 chromosome mapping for naming convention translation
+load_mm10_mapping() {
+    local mapping_file="${SCRIPT_DIR}/../../reference/mm10_chromosome_mapping.json"
+    if [[ -f "$mapping_file" ]]; then
+        export MM10_MAPPING_FILE="$mapping_file"
+    else
+        echo "Warning: mm10 mapping file not found at $mapping_file"
+    fi
+}
+
+# Translate chromosome names between different conventions
+translate_chromosome_name() {
+    local input_name="$1"
+    local target_convention="$2"  # "UCSC", "Ensembl", "RefSeq", or "GenBank"
+    
+    if [[ ! -f "$MM10_MAPPING_FILE" ]]; then
+        echo "$input_name"  # Return as-is if no mapping available
+        return
+    fi
+    
+    # Handle mitochondrial chromosome name translation
+    case "$input_name" in
+        "chrM"|"MT"|"NC_005089.1")
+            case "$target_convention" in
+                "UCSC") echo "chrM" ;;
+                "Ensembl") echo "MT" ;;
+                "RefSeq") echo "NC_005089.1" ;;
+                *) echo "$input_name" ;;
+            esac
+            ;;
+        *)
+            echo "$input_name"  # Return as-is for non-mitochondrial chromosomes
+            ;;
+    esac
+}
+
+# Detect the original reference convention from SRA data
+detect_reference_convention() {
+    local srr="$1"
+    local header_file="$TMPDIR/header_cache/${srr}_header.sam"
+    
+    if [[ -f "$header_file" ]]; then
+        if grep -q "@SQ.*SN:chr" "$header_file"; then
+            echo "UCSC"
+        elif grep -q "@SQ.*SN:NC_" "$header_file"; then
+            echo "RefSeq"
+        elif grep -q "@SQ.*SN:MT" "$header_file"; then
+            echo "Ensembl"
+        else
+            echo "unknown"
+        fi
+    else
+        echo "unknown"
+    fi
+}
+
 # ============================================================================
 # CONFIGURATION SECTION
 # ============================================================================
 
 setup_configuration() {
+    # Load chromosome naming mapping
+    load_mm10_mapping
+    
     # Main configuration - modify these variables as needed
-    # Use mounted volume directory for container compatibility
-    export OUTDIR="${OUTDIR:-/pipeline/results}"
+    # Use /mnt/data/results as base directory for all outputs
+    export OUTDIR="${OUTDIR:-/mnt/data/results}"
     export REF="${REF:-/pipeline/reference/reference_mt.fasta}"
     export ERROR_LOG="$OUTDIR/processing_errors.log"
     export SUCCESS_LOG="$OUTDIR/processing_success.log"
 
     # Parallel processing configuration
     export PARALLEL_JOBS="${PARALLEL_JOBS:-$(nproc)}"
-    export THREADS_PER_JOB="${THREADS_PER_JOB:-2}"
+    export THREADS_PER_JOB="${THREADS_PER_JOB:-4}"
     export ENABLE_PARALLEL="${ENABLE_PARALLEL:-true}"
+    
+    # Robust pipeline features (from reference pattern)
+    export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do bcftools consensus, 0=skip
+    export MARKDUP="${MARKDUP:-1}"                       # 1=mark duplicates, 0=skip
+    export FAST_PATH_ONLY="${FAST_PATH_ONLY:-0}"         # 1=do not fallback to FASTQ path
+    export MIN_FREE_GB="${MIN_FREE_GB:-30}"              # Minimum free disk space in GB
+    export MAX_RETRIES="${MAX_RETRIES:-3}"               # Maximum retry attempts
+    export RETRY_DELAY="${RETRY_DELAY:-10}"              # Base retry delay in seconds
+    export SRA_CACHE="${SRA_CACHE:-/mnt/data/results/sra_cache}"  # SRA cache directory
 
     # Pipeline configuration
     export DEFAULT_ACCESSION_LIST="../data/accession_lst.txt"
@@ -59,28 +127,46 @@ setup_configuration() {
 }
 
 setup_storage_directories() {
-    # Storage configuration - use mounted storage for temporary files
-    if [[ -d "/mnt/data1" ]]; then
+    # Enhanced storage configuration - use /mnt/data/results as base directory
+    if [[ -d "/mnt/data" ]]; then
+        export MOUNT="/mnt/data/results"
+        export TMPDIR="/mnt/data/results/temp"
+        export TMP="/mnt/data/results/temp"
+        export TEMP="/mnt/data/results/temp"
+        # Ensure SRA cache uses the same base directory
+        export SRA_CACHE="${SRA_CACHE:-/mnt/data/results/sra_cache}"
+        # Create all required directories
+        mkdir -p "$OUTDIR" "$TMPDIR" "$SRA_CACHE"
+        echo "Using /mnt/data/results for all outputs: $OUTDIR"
+        echo "Using /mnt/data/results for temporary files: $TMPDIR"
+        echo "Using /mnt/data/results for SRA cache: $SRA_CACHE"
+    elif [[ -d "/mnt/data1" ]]; then
         export MOUNT="/mnt/data1"
         export TMPDIR="/mnt/data1/tmp"
         export TMP="/mnt/data1/tmp"
         export TEMP="/mnt/data1/tmp"
-        # Create temp directory if it doesn't exist
-        mkdir -p "$TMPDIR"
+        export SRA_CACHE="${SRA_CACHE:-/mnt/data1/sra_cache}"
+        mkdir -p "$TMPDIR" "$SRA_CACHE"
         echo "Using large storage for temporary files: $TMPDIR"
+        echo "Using large storage for SRA cache: $SRA_CACHE"
     elif [[ -d "/pipeline/results" ]]; then
         export MOUNT="/pipeline/results"
-        export TMPDIR="/pipeline/results/temp"  # FIX: This was missing in original
+        export TMPDIR="/pipeline/results/temp"
         export TMP="/pipeline/results/temp"
         export TEMP="/pipeline/results/temp"
-        mkdir -p "$TMPDIR"
+        export SRA_CACHE="${SRA_CACHE:-/pipeline/results/sra_cache}"
+        mkdir -p "$TMPDIR" "$SRA_CACHE"
         echo "Using pipeline results for temporary files: $TMPDIR"
+        echo "Using pipeline results for SRA cache: $SRA_CACHE"
     else
         export MOUNT="/tmp"
         export TMPDIR="/tmp"
         export TMP="/tmp"
         export TEMP="/tmp"
+        export SRA_CACHE="${SRA_CACHE:-/tmp/sra_cache}"
+        mkdir -p "$SRA_CACHE"
         echo "Warning: Using default /tmp for temporary files"
+        echo "Warning: Using default /tmp for SRA cache: $SRA_CACHE"
     fi
 
     # Set comprehensive tool-specific temp directories (avoids duplication later)
@@ -98,15 +184,16 @@ setup_storage_directories() {
     # Create output directories (no VCF directory needed in alignment-free mode)
     mkdir -p "$OUTDIR"/{bam,mito_fasta}
 
-    # Create fasterq-dump specific temp directories on mounted volume
+    # Create fasterq-dump specific temp directories
     echo "Setting up fasterq-dump temp directories..."
-    export FASTERQ_TEMP_DIR="${MOUNT}/tmp/fasterq"
-    export FASTERQ_OUTPUT_DIR="${OUTDIR}/mito_fasta"
+    export FASTERQ_TEMP_DIR="$TMPDIR/fasterq"
+    export FASTERQ_OUTPUT_DIR="$OUTDIR/mito_fasta"
     mkdir -p "$FASTERQ_TEMP_DIR" "$FASTERQ_OUTPUT_DIR"
     
     echo "Configured storage directories:"
     echo "  Output directory: $OUTDIR"
     echo "  Temp directory: $TMPDIR"
+    echo "  SRA cache: $SRA_CACHE"
     echo "  fasterq-dump temp: $FASTERQ_TEMP_DIR"
 }
 
@@ -168,24 +255,73 @@ print_section() {
     echo -e "${CYAN}$border${NC}"
 }
 
-# Subspecies reference selection function
+# Subspecies reference selection function with cached reference support
 select_subspecies_reference() {
     local srr="$1"
     
+    # Define reference paths (check cached references first, then mounted, then local)
+    local mus_ref=""
+    local cas_ref=""
+    local dom_ref=""
+    
+    # Try cached references first (from reference setup)
+    local ref_cache_dir="$TMPDIR/reference_cache"
+    if [[ -f "$ref_cache_dir/NC_010339.1 M.m.musculus.fasta" ]]; then
+        mus_ref="$ref_cache_dir/NC_010339.1 M.m.musculus.fasta"
+        cas_ref="$ref_cache_dir/NC_012387.1 M.m.castaneus.fasta"
+        dom_ref="$ref_cache_dir/NC_006914.1 M.m.domesticus.fasta"
+    # Try mounted reference directory
+    elif [[ -f "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" ]]; then
+        mus_ref="/pipeline/reference/NC_010339.1 M.m.musculus.fasta"
+        cas_ref="/pipeline/reference/NC_012387.1 M.m.castaneus.fasta"
+        dom_ref="/pipeline/reference/NC_006914.1 M.m.domesticus.fasta"
+    # Try local reference directory
+    elif [[ -f "reference/NC_010339.1 M.m.musculus.fasta" ]]; then
+        mus_ref="reference/NC_010339.1 M.m.musculus.fasta"
+        cas_ref="reference/NC_012387.1 M.m.castaneus.fasta"
+        dom_ref="reference/NC_006914.1 M.m.domesticus.fasta"
+    else
+        # Fallback to default reference if subspecies references not found
+        echo "$REF"
+        return
+    fi
+    
     if [[ "$SUBSPECIES_REF" == "auto" && "$ENABLE_SUBSPECIES_DETECTION" == "true" ]]; then
+        # Detect original reference convention from SRA data
+        local original_convention=$(detect_reference_convention "$srr")
+        
+        # Check if SRA data was originally mapped to mm10 mitochondrial reference
+        local header_file="$TMPDIR/header_cache/${srr}_header.sam"
+        local uses_mm10_mito=false
+        if [[ -f "$header_file" ]] && grep -q "SN:chrM.*LN:16299" "$header_file"; then
+            uses_mm10_mito=true
+            echo "[${srr}] DEBUG: Detected mm10 mitochondrial reference (chrM, 16299bp) - original convention: $original_convention"
+        fi
+        
         # Try to detect subspecies from SRA metadata or sample name
-        # This is a simplified detection - can be enhanced with actual SRA metadata parsing
+        # Enhanced detection that considers reference compatibility
         case "$srr" in
-            *musculus*|*MUSCULUS*) echo "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" ;;
-            *castaneus*|*CASTANEUS*) echo "/pipeline/reference/NC_012387.1 M.m.castaneus.fasta" ;;
-            *domesticus*|*DOMESTICUS*) echo "/pipeline/reference/NC_006914.1 M.m.domesticus.fasta" ;;
-            *) echo "$REF" ;;  # Fallback to default reference
+            *musculus*|*MUSCULUS*) echo "$mus_ref" ;;
+            *castaneus*|*CASTANEUS*) echo "$cas_ref" ;;
+            *domesticus*|*DOMESTICUS*) echo "$dom_ref" ;;
+            *) 
+                # For unspecified subspecies, consider original reference compatibility
+                if [[ "$uses_mm10_mito" == "true" ]]; then
+                    # If data was originally mapped to mm10 chrM, musculus reference is most compatible
+                    echo "[${srr}] DEBUG: SRA uses mm10 reference, selecting musculus reference for compatibility"
+                    echo "$mus_ref"
+                elif [[ -f "$mus_ref" ]]; then
+                    echo "$mus_ref"
+                else
+                    echo "$REF"
+                fi
+                ;;
         esac
     else
         case "$SUBSPECIES_REF" in
-            "musculus") echo "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" ;;
-            "castaneus") echo "/pipeline/reference/NC_012387.1 M.m.castaneus.fasta" ;;
-            "domesticus") echo "/pipeline/reference/NC_006914.1 M.m.domesticus.fasta" ;;
+            "musculus") echo "$mus_ref" ;;
+            "castaneus") echo "$cas_ref" ;;
+            "domesticus") echo "$dom_ref" ;;
             "auto") echo "$REF" ;;  # Fallback to default
             *) echo "$REF" ;;  # Use default reference for any other value
         esac

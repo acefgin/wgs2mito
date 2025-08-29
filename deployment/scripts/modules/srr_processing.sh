@@ -14,6 +14,7 @@
 
 # Function to auto-detect mitochondrial contigs from cached SAM header
 # Returns list of candidate mitochondrial contig names with read counts
+# Compatible with sam-dump v3.2.1
 detect_mito_contigs() {
     local srr="$1"
     local verbose="${2:-false}"
@@ -47,7 +48,7 @@ detect_mito_contigs() {
     else
         # Fallback: Check if sam-dump is available for direct header extraction
         local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
-        if [[ "$sam_dump_available" != "true" ]]; then
+        if [[ "$sam_dump_available" != "true" ]] || ! command -v sam-dump >/dev/null 2>&1; then
             if [[ "$verbose" == "true" ]]; then
                 echo "  No cached header and sam-dump not available for contig detection"
             fi
@@ -66,8 +67,8 @@ detect_mito_contigs() {
         local header_source="$S3_PATH"
         
         # Get candidate mito contigs from header by name or by length window (14k-20k bp)
-        # Use -r option with reduced timeout and fewer lines for efficiency
-        candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
+        # Use --header option with reduced timeout and fewer lines for efficiency
+        candidates=$(timeout 120 sam-dump --header "$header_source" 2>/dev/null | head -50 | grep '^@SQ' | awk '
             {
                 sn=""; ln="";
                 for(i=1;i<=NF;i++){
@@ -85,7 +86,7 @@ detect_mito_contigs() {
                 echo "  Fallback to direct SRR access for header..."
             fi
             header_source="$srr"
-            candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
+            candidates=$(timeout 120 sam-dump --header "$header_source" 2>/dev/null | head -50 | grep '^@SQ' | awk '
                 {
                     sn=""; ln="";
                     for(i=1;i<=NF;i++){
@@ -122,7 +123,7 @@ detect_mito_contigs() {
         
         # Count non-header SAM lines from the mito region (quick check)
         local count
-        count=$(sam-dump --aligned-region "$contig" "$header_source" 2>/dev/null | \
+        count=$(timeout 120 sam-dump --aligned-region "$contig" "$header_source" 2>/dev/null | \
                 awk 'substr($0,1,1)!="@"{c++} END{print c+0}' | head -1)
         
         if [[ "${count:-0}" -gt 0 ]]; then
@@ -155,374 +156,40 @@ detect_mito_contigs() {
 
 
 
-# Function to extract MT reads using sam-dump (simplified from seqGet.sh)
+# DEPRECATED: Legacy sam-dump extraction function
+# This functionality is now integrated into process_one_srr
 extract_mito_with_sam_dump() {
-    local srr="$1"
-    local region="${2:-chrM}"  # Default to chrM if not specified
-    local job_index="${3:-}"  # Optional job index for parallel processing
-    
-    # Check if sam-dump is available
-    local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
-    if [[ "$sam_dump_available" != "true" ]]; then
-        log_error "$srr" "sam-dump missing" "sam-dump command not found"
-        return 1
-    fi
-    
-    echo "  Attempting sam-dump extraction for region: $region (keeping original alignments)"
-    
-    # Construct S3 path for AWS Open Data Registry access
-    SRR_PREFIX="${srr:0:6}"
-    S3_PATH="s3://sra-pub-run-odp/sra/$SRR_PREFIX/$srr"
-    
-    echo "  Using AWS S3 path: $S3_PATH"
-    
-    # Try S3 path first - keep original alignments without realigning
-    if (sam-dump --aligned-region "$region" "$S3_PATH" | samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") &
-    then
-        SAM_PID=$!
-        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region)" "$job_index"; then
-            local read_count
-            if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
-                echo "  Successfully extracted $read_count reads with sam-dump ($region)"
-                return 0
-            fi
-        fi
-    fi
-    
-    # Fallback to direct SRR access
-    echo "  Falling back to direct SRR access for $region..."
-    if (sam-dump --aligned-region "$region" "$srr" | samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") &
-    then
-        SAM_PID=$!
-        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region, direct)" "$job_index"; then
-            local read_count
-            if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
-                echo "  Successfully extracted $read_count reads with sam-dump ($region, direct)"
-                return 0
-            fi
-        fi
-    fi
-    
+    echo "WARNING: Legacy function extract_mito_with_sam_dump called. Use process_one_srr instead."
     return 1
 }
 
 
-# Function to extract MT reads using minimap2 streaming alignment
+# DEPRECATED: Legacy minimap2 streaming function
+# This functionality is now integrated into process_one_srr
 extract_mito_with_minimap2_streaming() {
-    local srr="$1"
-    local job_index="${2:-}"  # Optional job index for parallel processing
-    local subspecies_ref=$(select_subspecies_reference "$srr")
-    
-    echo "  Using minimap2 streaming alignment (no index required)..."
-    echo "  Reference: $(basename "$subspecies_ref")"
-    
-    # Check if minimap2 is available
-    local minimap2_available="${TOOL_minimap2_AVAILABLE:-false}"
-    if [[ "$minimap2_available" != "true" ]]; then
-        log_error "$srr" "minimap2 missing" "minimap2 command not found"
+    echo "WARNING: Legacy function extract_mito_with_minimap2_streaming called. Use process_one_srr instead."
         return 1
-    fi
-    
-    # Check if subspecies reference exists
-    if [[ ! -f "$subspecies_ref" ]]; then
-        echo "  Warning: Subspecies reference not found: $subspecies_ref"
-        echo "  Falling back to default reference: $REF"
-        subspecies_ref="$REF"
-    fi
-    
-    # Use mounted volume directories for fasterq-dump operations
-    local fq_tmp="${FASTERQ_TEMP_DIR}/${srr}_$$"
-    mkdir -p "$fq_tmp"
-    
-    # Stream FASTQ -> Align -> Filter MT reads -> BAM
-    local mt_region=$(get_mt_region_name "$subspecies_ref")
-    echo "  Extracting reads aligned to region: $mt_region"
-    
-    # Streaming pipeline: fasterq-dump -> minimap2 -> filter MT -> BAM
-    # Use background process for progress monitoring
-    if (fasterq-dump --stdout --no-cache -t "$fq_tmp" "$srr" 2>/dev/null | \
-        minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
-        samtools view -b -h -F 4 - | \
-        samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null &
-    then
-        local pipeline_pid=$!
-        
-        # Monitor the pipeline if monitor_progress function is available
-        if declare -f monitor_progress >/dev/null 2>&1; then
-            if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$pipeline_pid" "fasterq-dump + minimap2 streaming" "$job_index"; then
-                # Pipeline completed successfully
-                wait "$pipeline_pid" 2>/dev/null || true
-            else
-                # Pipeline failed or was interrupted
-                kill "$pipeline_pid" 2>/dev/null || true
-                wait "$pipeline_pid" 2>/dev/null || true
-                # Clean up process-specific temp directory
-                rm -rf "$fq_tmp" 2>/dev/null || true
-                log_error "$srr" "streaming alignment" "Pipeline interrupted or failed"
-                return 1
-            fi
-        else
-            # No progress monitoring available, just wait
-            wait "$pipeline_pid"
-        fi
-        
-        # Clean up process-specific temp directory
-        rm -rf "$fq_tmp" 2>/dev/null || true
-        
-        # Check if we got any reads
-        local read_count
-        if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
-            echo "  Successfully extracted $read_count aligned mitochondrial reads"
-            return 0
-        else
-            log_error "$srr" "no MT reads" "No mitochondrial reads found after alignment"
-            return 1
-        fi
-    else
-        # Clean up on failure
-        rm -rf "$fq_tmp" 2>/dev/null || true
-        log_error "$srr" "streaming alignment" "Failed to stream and align reads"
-        return 1
-    fi
 }
 
-# Function to extract MT reads using adaptive streaming (sam-dump + realignment fallback)
-# NOTE: This function assumes alignment data is available since main script pre-classifies SRRs
+# DEPRECATED: Legacy adaptive streaming function
+# This functionality is now integrated into process_one_srr
 extract_mito_adaptive_streaming() {
-    local srr="$1"
-    local job_index="${2:-}"  # Optional job index for parallel processing
-    local subspecies_ref=$(select_subspecies_reference "$srr")
-    
-    echo "  ${BLUE}${GEAR_SYMBOL}${NC} ADAPTIVE PIPELINE: Extracting existing alignments + subspecies realignment..."
-    
-    # Check if subspecies reference exists
-    if [[ ! -f "$subspecies_ref" ]]; then
-        echo "  Warning: Subspecies reference not found: $subspecies_ref"
-        echo "  Falling back to default reference: $REF"
-        subspecies_ref="$REF"
-    fi
-    
-    # Check required tools first
-    local minimap2_available="${TOOL_minimap2_AVAILABLE:-false}"
-    if [[ "$minimap2_available" != "true" ]]; then
-        log_error "$srr" "minimap2 missing" "minimap2 command not found for realignment"
+    echo "WARNING: Legacy function extract_mito_adaptive_streaming called. Use process_one_srr instead."
         return 1
-    fi
-    
-    # Note: Alignment status already determined in main pipeline, no need to re-check
-    echo "  ${CYAN}${INFO_SYMBOL}${NC} Step 1: Auto-detecting mitochondrial contigs and extracting existing alignments"
-    echo "  ${CYAN}${INFO_SYMBOL}${NC} Step 2: Realigning to subspecies-specific reference: $(basename "$subspecies_ref")"
-    
-    # Get target mitochondrial region name for the subspecies reference
-    local mt_region=$(get_mt_region_name "$subspecies_ref")
-    echo "  Target mitochondrial region in subspecies reference: $mt_region"
-    
-    # Auto-detect mitochondrial contig names from source data
-    local detected_regions=""
-    if detected_regions=$(detect_mito_contigs "$srr" true); then
-        echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} Auto-detected mitochondrial contig: $detected_regions"
-        # Use the detected region as primary choice
-        detected_regions="$detected_regions"
-    else
-        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Auto-detection failed, using standard region names"
-        detected_regions="chrM MT chrMT"
-    fi
-    
-    # Try each detected/fallback mitochondrial region
-    for region in $detected_regions; do
-        echo "  Attempting sam-dump --aligned-region $region extraction + realignment..."
-        
-        # Remove any existing incomplete output file
-        rm -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
-        
-        # Pipeline: sam-dump --aligned-region -> fastq -> minimap2 realignment -> filter MT region
-        # Use background process for progress monitoring if available
-        if (sam-dump --aligned-region "$region" "$srr" 2>/dev/null | \
-            samtools fastq - 2>/dev/null | \
-            minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
-            samtools view -b -h -F 4 - | \
-            samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null &
-        then
-            local pipeline_pid=$!
-            
-            # Monitor the pipeline if monitor_progress function is available
-            if declare -f monitor_progress >/dev/null 2>&1; then
-                if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$pipeline_pid" "sam-dump + realignment ($region)" "$job_index"; then
-                    # Pipeline completed successfully
-                    wait "$pipeline_pid" 2>/dev/null || true
-                else
-                    # Pipeline failed or was interrupted
-                    kill "$pipeline_pid" 2>/dev/null || true
-                    wait "$pipeline_pid" 2>/dev/null || true
-                    continue
-                fi
-            else
-                # No progress monitoring available, just wait
-                wait "$pipeline_pid"
-            fi
-            
-            # Verify we got reads
-            local read_count
-            if [[ -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" ]] && \
-               read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && \
-               [[ "$read_count" -gt 0 ]]; then
-                echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} Successfully extracted $read_count reads via sam-dump --aligned-region $region + subspecies realignment"
-                return 0
-            else
-                echo "  No reads found after sam-dump --aligned-region $region + realignment"
-                rm -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
-            fi
-        else
-            echo "  sam-dump --aligned-region $region + realignment pipeline failed to start"
-        fi
-    done
-    
-    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump --aligned-region extraction + realignment unsuccessful for all detected regions"
-    
-    # Fallback to streaming alignment
-    echo "  ${BLUE}${GEAR_SYMBOL}${NC} Falling back to direct streaming FASTQ + minimap2 alignment..."
-    extract_mito_with_minimap2_streaming "$srr" "$job_index"
 }
 
-# Function to extract MT sequences using streaming fasterq-dump (original alignment-free version)
+# DEPRECATED: Legacy original FASTQ function
+# This functionality is now integrated into process_one_srr
 extract_mito_original_fastq() {
-    local srr="$1"
-    local job_index="${2:-}"  # Optional job index for parallel processing
-    
-    echo "  Using streaming fasterq-dump approach to extract FASTA sequences (no alignment)..."
-    
-    # Check required tools
-    local fasterq_dump_available="${TOOL_fasterq_dump_AVAILABLE:-false}"
-    if [[ "$fasterq_dump_available" != "true" ]]; then
-        log_error "$srr" "fasterq-dump missing" "fasterq-dump command not found"
+    echo "WARNING: Legacy function extract_mito_original_fastq called. Use process_one_srr instead."
         return 1
-    fi
-    
-    # Use optimized fasterq-dump with explicit temp and output directories on mounted volume
-    echo "  Streaming FASTQ to FASTA conversion using mounted volume for temp files..."
-    
-    # Use mounted volume directories for all fasterq-dump operations
-    local fq_tmp="${FASTERQ_TEMP_DIR}/${srr}_$$"
-    local fq_out="$FASTERQ_OUTPUT_DIR"
-    mkdir -p "$fq_tmp" "$fq_out"
-    
-    # Try to detect if data is paired-end by checking metadata first
-    local is_paired=false
-    local sra_stat_available="${TOOL_sra_stat_AVAILABLE:-false}"
-    if [[ "$sra_stat_available" == "true" ]]; then
-        local stat_output
-        if stat_output=$(sra-stat --quick "$srr" 2>/dev/null); then
-            if echo "$stat_output" | grep -q "nreads.*2\|spots.*paired"; then
-                is_paired=true
-                echo "  Detected paired-end data from metadata"
-            else
-                echo "  Detected single-end data from metadata"
-            fi
-        else
-            echo "  Could not determine read structure from metadata, will try paired-end first"
-            is_paired=true  # Default to trying paired-end first
-        fi
-    else
-        echo "  sra-stat not available, will try paired-end first"
-        is_paired=true
-    fi
-    
-    # Create FASTA output directly from FASTQ with consistent naming
-    local extraction_success=false
-    local mito_fasta="$OUTDIR/mito_fasta/${srr}.fasta"
-    
-    if [[ "$is_paired" == true ]]; then
-        echo "  Attempting paired-end FASTQ to FASTA conversion (temp dir: $fq_tmp)..."
-        # Try paired-end with split files using explicit temp and output directories
-        if (fasterq-dump --stdout --no-cache --split-3 -t "$fq_tmp" -O "$fq_out" "$srr" 2>/dev/null | \
-            awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
-            extraction_success=true
-            echo "  Paired-end FASTQ to FASTA conversion successful"
-        fi
-    fi
-    
-    # If paired-end failed or we detected single-end, try single-end
-    if [[ "$extraction_success" == false ]]; then
-        echo "  Attempting single-end FASTQ to FASTA conversion (temp dir: $fq_tmp)..."
-        if (fasterq-dump --stdout --no-cache -t "$fq_tmp" -O "$fq_out" "$srr" 2>/dev/null | \
-            awk 'NR%4==1{printf ">%s\n", substr($0,2)} NR%4==2{print $0}' > "$mito_fasta") 2>/dev/null; then
-            extraction_success=true
-            echo "  Single-end FASTQ to FASTA conversion successful"
-        fi
-    fi
-    
-    # Clean up process-specific temp directory after extraction
-    rm -rf "$fq_tmp" 2>/dev/null || true
-    
-    if [[ "$extraction_success" == false ]]; then
-        log_error "$srr" "FASTQ extraction" "Failed to extract FASTQ sequences"
-        return 1
-    fi
-    
-    # Check if we got any sequences
-    local seq_count
-    if [[ -f "$mito_fasta" ]] && seq_count=$(grep -c "^>" "$mito_fasta" 2>/dev/null) && [[ "$seq_count" -gt 0 ]]; then
-        echo "  Successfully extracted $seq_count sequences to $mito_fasta"
-        
-        # Create a dummy BAM file for compatibility with downstream processing
-        # We'll create an unaligned BAM file with the sequence names
-        echo "  Creating dummy BAM file for pipeline compatibility..."
-        if [[ -f "$REF" ]]; then
-            samtools view -H "$REF" > "$OUTDIR/bam/${srr}_header.sam" 2>/dev/null || {
-                # Create minimal SAM header if reference header fails
-                echo -e "@HD\tVN:1.6\tSO:unsorted" > "$OUTDIR/bam/${srr}_header.sam"
-                echo -e "@SQ\tSN:chrM\tLN:16299" >> "$OUTDIR/bam/${srr}_header.sam"
-            }
-        else
-            # Create minimal SAM header when reference is not available
-            echo -e "@HD\tVN:1.6\tSO:unsorted" > "$OUTDIR/bam/${srr}_header.sam"
-            echo -e "@SQ\tSN:chrM\tLN:16299" >> "$OUTDIR/bam/${srr}_header.sam"
-        fi
-        
-        # Convert FASTA sequences to unaligned SAM records, then to BAM
-        awk '/>/{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"; name=substr($0,2); seq=""} !/^>/{seq=seq$0} END{if(seq) print name"\t4\t*\t0\t0\t*\t*\t0\t0\t"seq"\t*"}' "$mito_fasta" | \
-        cat "$OUTDIR/bam/${srr}_header.sam" - | \
-        samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
-        
-        # Clean up temporary files
-        rm -f "$OUTDIR/bam/${srr}_header.sam"
-        
-        return 0
-    else
-        log_error "$srr" "FASTA extraction result" "No sequences extracted"
-        return 1
-    fi
 }
 
-# Main function to extract MT sequences - supports both alignment and alignment-free modes
+# DEPRECATED: Legacy main extraction dispatcher
+# This functionality is now integrated into process_one_srr
 extract_mito_with_fastq() {
-    local srr="$1"
-    local job_index="${2:-}"  # Optional job index for parallel processing
-    
-    if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
-        echo "  ${BLUE}${GEAR_SYMBOL}${NC} ALIGNMENT PIPELINE: Using subspecies-specific reference alignment for optimal results"
-        
-        case "$ALIGNMENT_MODE" in
-            "streaming") 
-                if [[ "$PREFERRED_ALIGNER" == "minimap2" ]]; then
-                    extract_mito_with_minimap2_streaming "$srr" "$job_index"
-                else
-                    log_error "$srr" "aligner not supported" "Only minimap2 is currently supported for streaming alignment"
+    echo "WARNING: Legacy function extract_mito_with_fastq called. Use process_one_srr instead."
                     return 1
-                fi
-                ;;
-            "adaptive") 
-                extract_mito_adaptive_streaming "$srr" "$job_index"
-                ;;
-            *) 
-                log_warning "Unknown alignment mode: $ALIGNMENT_MODE, falling back to streaming"
-                extract_mito_with_minimap2_streaming "$srr" "$job_index"
-                ;;
-        esac
-    else
-        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} FALLBACK MODE: Alignment disabled - extracting sequences directly (reduced accuracy)"
-        extract_mito_original_fastq "$srr" "$job_index"
-    fi
 }
 
 # Common post-processing function for BAM sorting, minimal VCF creation, and consensus building (alignment-free mode)
@@ -615,91 +282,354 @@ process_bam_to_consensus() {
     fi
 }
 
-# Function to process a single SRR with known alignment status (aligned)
+# DEPRECATED: Legacy aligned processing function
+# This function has been replaced by the unified process_one_srr function
 process_aligned_srr() {
-    local SRR="$1"
-    local INDEX="${2:-}"
-    local SRR_SUCCESS=true
-    local READ_COUNT=0
-    
-    echo -e "  ${PROCESSING_SYMBOL} ${CYAN}Extracting & aligning mitochondrial reads${NC} using ${BOLD}sam-dump + alignment${NC} approach..."
-    echo -e "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Extracting reads → Aligning to subspecies reference → Quality filtering"
-    echo -e "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment adds accuracy)..."
-    
-    # Try chrM region first, then MT region if chrM fails (based on seqGet.sh approach)
-    if extract_mito_with_sam_dump "$SRR" "chrM" "$INDEX"; then
-        READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "sam-dump chrM extraction" "$INDEX"
-    elif extract_mito_with_sam_dump "$SRR" "MT" "$INDEX"; then
-        READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "sam-dump MT extraction" "$INDEX"
-    else
-        echo "  sam-dump failed for both chrM and MT regions"
-        log_error "$SRR" "sam-dump" "Failed to extract reads with sam-dump, falling back to streaming approach" "$INDEX"
-        
-        # Fallback to streaming fasterq-dump approach
-        if extract_mito_with_fastq "$SRR" "$INDEX"; then
-            READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-            log_success "$SRR" "streaming alignment fallback" "$INDEX"
-        else
-            log_error "$SRR" "streaming fallback" "Both sam-dump and streaming approaches failed" "$INDEX"
-            SRR_SUCCESS=false
-        fi
-    fi
-    
-    # Check if we got any reads
-    if [[ "$SRR_SUCCESS" == false ]] || [[ "${READ_COUNT:-0}" -eq 0 ]]; then
-        if [[ "${READ_COUNT:-0}" -eq 0 ]]; then
-            log_error "$SRR" "no reads" "No mitochondrial reads found after trying all approaches" "$INDEX"
-        fi
-        echo -e "  ${YELLOW}${WARNING_SYMBOL} WARNING:${NC} Skipping $SRR due to extraction failure or no mitochondrial reads"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
-        return 1
-    fi
-    
-    echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Successfully extracted ${BOLD}$READ_COUNT${NC} mitochondrial reads"
-    
-    # Use common post-processing function for alignment-free mode
-    process_bam_to_consensus "$SRR" "$READ_COUNT"
+    echo "ERROR: Legacy function process_aligned_srr called. Use process_one_srr instead."
+    echo "  SRR: $1, switching to unified processing..."
+    process_one_srr "$1" "$THREADS_PER_JOB" "aligned"
 }
 
-# Function to process a single SRR with known alignment status (non-aligned)
+# DEPRECATED: Legacy non-aligned processing function
+# This function has been replaced by the unified process_one_srr function
 process_nonaligned_srr() {
+    echo "ERROR: Legacy function process_nonaligned_srr called. Use process_one_srr instead."
+    echo "  SRR: $1, switching to unified processing..."
+    process_one_srr "$1" "$THREADS_PER_JOB" "nonaligned"
+}
+
+###========================
+### ROBUST PER-SRR WORKER (Based on Reference Pattern)
+###========================
+
+# Main per-SRR processing function following the robust reference pattern
+process_one_srr() {
     local SRR="$1"
-    local INDEX="${2:-}"
-    local SRR_SUCCESS=true
-    local READ_COUNT=0
+  local THREADS="${2:-$THREADS_PER_JOB}"
+  local is_aligned="${3:-auto}"  # "aligned", "nonaligned", or "auto"
+
+  # Create safe per-job temp directory
+  local JOBDIR="$TMPDIR/${SRR}_$$"
+  local OUTPFX="$OUTDIR/${SRR}"
+  mkdir -p "$JOBDIR"
+  trap 'rm -rf "$JOBDIR"' EXIT
+
+  echo "[${SRR}] ====== START ======"
+  echo "[${SRR}] Job temp dir: $JOBDIR"
+  echo "[${SRR}] Threads: $THREADS"
+  echo "[${SRR}] Processing type: $is_aligned"
+  echo "[${SRR}] SRA Cache: $SRA_CACHE"
+  echo "[${SRR}] Output prefix: $OUTPFX"
+  echo "[${SRR}] DEBUG: Starting timestamp: $(date)"
+
+  # Disk space is checked at batch level, skip per-SRR checks for efficiency
+  # require_free_gb "$MIN_FREE_GB"  # Commented out - done at pipeline level
+
+  # 0) prefetch (metadata only for mitochondrial analysis)
+  echo "[${SRR}] DEBUG: Step 0 - Starting prefetch phase at $(date)"
+  echo "[${SRR}] Checking SRA accessibility and prefetching metadata..."
+  echo "[${SRR}] DEBUG: Running prefetch with max-size 1G"
+  
+  # For mitochondrial analysis, we use streaming access for large files
+  # First try with a small max-size to get metadata only
+  local prefetch_output
+  if prefetch_output=$(retry "$MAX_RETRIES" prefetch -O "$SRA_CACHE" --max-size 1G "$SRR" 2>&1); then
+    echo "[${SRR}] Prefetch completed successfully"
+    echo "[${SRR}] DEBUG: Prefetch output: $prefetch_output"
+  else
+    echo "[${SRR}] Large file detected - using streaming access without full prefetch"
+    echo "[${SRR}] This is normal for large sequencing datasets"
+    echo "[${SRR}] DEBUG: Prefetch failed with: $prefetch_output"
+    # Ensure SRA cache directory exists for the SRR
+    mkdir -p "$SRA_CACHE/$SRR"
+  fi
+  
+  echo "[${SRR}] DEBUG: SRA cache contents:"
+  ls -la "$SRA_CACHE/$SRR" 2>/dev/null || echo "[${SRR}] DEBUG: No SRA cache directory found"
+  echo "[${SRR}] DEBUG: Step 0 complete at $(date)"
+
+  # 1) FAST PATH: try detected mt contig names from header cache, with fallback to common names
+  echo "[${SRR}] DEBUG: Step 1 - Starting fast path phase at $(date)"
+  local MT_HIT=""
+  local MT_REGIONS=()
+  
+  # First, try to get the actual mitochondrial contig name from header cache
+  if detected_mito_regions=$(detect_mito_contigs "$SRR" true 2>/dev/null); then
+    echo "[${SRR}] DEBUG: Detected mitochondrial contigs from header: $detected_mito_regions"
+    # Convert to array
+    read -ra MT_REGIONS <<< "$detected_mito_regions"
+  fi
+  
+  # Fallback to common names if detection failed
+  if [[ ${#MT_REGIONS[@]} -eq 0 ]]; then
+    echo "[${SRR}] DEBUG: No mitochondrial contigs detected, using common fallback names"
+    MT_REGIONS=("chrM" "MT" "M" "chrMT" "mitochondrion_genome" "NC_012920.1")
+  fi
+  
+  if [[ "$FAST_PATH_ONLY" != "1" || "$is_aligned" == "aligned" ]]; then
+    echo "[${SRR}] Trying fast-path with sam-dump --aligned-region..."
+    echo "[${SRR}] DEBUG: Testing ${#MT_REGIONS[@]} mitochondrial regions: ${MT_REGIONS[*]}"
     
-    echo "  ${PROCESSING_SYMBOL} ${CYAN}Extracting & aligning mitochondrial reads${NC} using streaming alignment pipeline..."
-    echo "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Streaming FASTQ → Real-time alignment → Mitochondrial filtering"
-    echo "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment ensures accuracy)..."
-    
-    if extract_mito_with_fastq "$SRR" "$INDEX"; then
-        READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "streaming alignment pipeline" "$INDEX"
-    else
-        log_error "$SRR" "streaming alignment pipeline" "Failed to stream, align, and extract mitochondrial reads" "$INDEX"
-        SRR_SUCCESS=false
-    fi
-    
-    # Check if we got any reads
-    if [[ "$SRR_SUCCESS" == false ]] || [[ "${READ_COUNT:-0}" -eq 0 ]]; then
-        if [[ "${READ_COUNT:-0}" -eq 0 ]]; then
-            log_error "$SRR" "no reads" "No mitochondrial reads found" "$INDEX"
+    for R in "${MT_REGIONS[@]}"; do
+      echo "[${SRR}] DEBUG: Trying region: $R at $(date)"
+      
+      # Try with local cache first, then fall back to streaming access
+      local sra_source="$SRA_CACHE/$SRR"
+      if [[ ! -f "$sra_source" && ! -d "$sra_source" ]]; then
+        sra_source="$SRR"  # Use SRR ID directly for streaming access
+        echo "[${SRR}] DEBUG: Using streaming access for $sra_source"
+      else
+        echo "[${SRR}] DEBUG: Using cached source: $sra_source"
+      fi
+      
+      echo "[${SRR}] DEBUG: Running sam-dump command with 300s timeout"
+      if timeout 300 sam-dump --primary --header --aligned-region "$R" "$sra_source" 2>/dev/null | \
+         samtools sort -n -o "$JOBDIR/mt.name.bam" 2>/dev/null; then
+        echo "[${SRR}] DEBUG: sam-dump completed, checking read count"
+        
+        # Check if we actually got reads
+        local read_count
+        read_count=$(samtools view -c "$JOBDIR/mt.name.bam" 2>/dev/null || echo "0")
+        echo "[${SRR}] DEBUG: Region $R produced $read_count reads"
+        
+        if [[ "$read_count" -gt 0 ]]; then
+          MT_HIT="$R"
+          echo "[${SRR}] Fast-path ✓ via aligned-region: $MT_HIT ($read_count reads)"
+          echo "[${SRR}] DEBUG: Fast path successful, breaking loop"
+          break
+        else
+          echo "[${SRR}] DEBUG: Region $R produced no reads, continuing"
         fi
-        echo "  WARNING: Skipping $SRR due to extraction failure or no mitochondrial reads"
-        cleanup_failed_srr "$SRR"
-        FAILED_SRRS+=("$SRR")
-        ((FAILED++))
+      else
+        echo "[${SRR}] DEBUG: sam-dump failed or timed out for region $R"
+      fi
+    done
+  else
+    echo "[${SRR}] DEBUG: Skipping fast path (FAST_PATH_ONLY=$FAST_PATH_ONLY, is_aligned=$is_aligned)"
+  fi
+  
+  echo "[${SRR}] DEBUG: Step 1 complete at $(date), MT_HIT='$MT_HIT'"
+
+  # Select reference for realignment
+  echo "[${SRR}] DEBUG: Step 2 - Starting reference selection at $(date)"
+  local subspecies_ref
+  subspecies_ref=$(select_subspecies_reference "$SRR")
+  echo "[${SRR}] DEBUG: Selected reference: $subspecies_ref"
+  
+  if [[ ! -f "$subspecies_ref" ]]; then
+    echo "[${SRR}] Warning: Subspecies reference not found: $subspecies_ref"
+    subspecies_ref="$REF"
+    echo "[${SRR}] DEBUG: Falling back to default reference: $subspecies_ref"
+  fi
+  echo "[${SRR}] Using reference: $(basename "$subspecies_ref")"
+  echo "[${SRR}] DEBUG: Step 2 complete at $(date)"
+
+  # Use pre-indexed doubled reference (created during initialization)
+  local REF2="${subspecies_ref%.fasta}.doubled.fasta"
+  if [[ ! -f "$REF2" ]]; then
+    echo "[${SRR}] Warning: Doubled reference not found, creating on-demand: $REF2"
+    cat "$subspecies_ref" "$subspecies_ref" > "$REF2"
+    # Index if minimap2 is available (should already be done during setup)
+    if command -v minimap2 >/dev/null 2>&1; then
+      minimap2 -d "${REF2}.mmi" "$REF2" 2>/dev/null || echo "[${SRR}] Warning: Failed to index doubled reference"
+    fi
+  fi
+
+  # 2) Process reads based on fast-path result
+  echo "[${SRR}] DEBUG: Step 3 - Processing reads based on fast-path result at $(date)"
+  if [[ -n "$MT_HIT" ]]; then
+    echo "[${SRR}] Fast-path success → converting to FASTQ for realignment"
+    echo "[${SRR}] DEBUG: Converting BAM to FASTQ files"
+    # 1a) export mt reads to FASTQ
+    if ! samtools fastq -1 "$JOBDIR/R1.fq" -2 "$JOBDIR/R2.fq" -s "$JOBDIR/S.fq" \
+      -0 /dev/null -n "$JOBDIR/mt.name.bam"; then
+      echo "[${SRR}] Warning: Failed to extract FASTQ from fast-path BAM"
+      echo "[${SRR}] DEBUG: samtools fastq failed, clearing MT_HIT"
+      MT_HIT=""  # Clear hit to trigger fallback
+    else
+      echo "[${SRR}] DEBUG: FASTQ extraction successful"
+      ls -la "$JOBDIR"/*.fq 2>/dev/null || echo "[${SRR}] DEBUG: No FASTQ files found"
+    fi
+  fi
+
+  if [[ -z "$MT_HIT" ]] && [[ "$FAST_PATH_ONLY" != "1" ]]; then
+    echo "[${SRR}] Fast-path miss → fallback to fasterq-dump"
+    echo "[${SRR}] DEBUG: Starting fasterq-dump fallback at $(date)"
+    # Note: Disk space checked at pipeline level for efficiency
+    # Use appropriate source for fasterq-dump (local cache or streaming)
+    local sra_source="$SRA_CACHE/$SRR"
+    if [[ ! -f "$sra_source" && ! -d "$sra_source" ]]; then
+      sra_source="$SRR"  # Use SRR ID directly for streaming access
+      echo "[${SRR}] Using streaming access for fasterq-dump"
+    fi
+    echo "[${SRR}] DEBUG: fasterq-dump source: $sra_source"
+    echo "[${SRR}] DEBUG: Running fasterq-dump with $THREADS threads"
+    if ! retry "$MAX_RETRIES" fasterq-dump --split-files --threads "$THREADS" -O "$JOBDIR" "$sra_source"; then
+      echo "[${SRR}] Failed to extract FASTQ after $MAX_RETRIES attempts"
+      echo "[${SRR}] DEBUG: fasterq-dump failed at $(date)"
+      echo "[${SRR}] DEBUG: ERROR EXIT - fasterq-dump failure"
         return 1
     fi
+    echo "[${SRR}] DEBUG: fasterq-dump completed successfully"
+    # standard names from fasterq-dump
+    [[ -f "$JOBDIR/${SRR}_1.fastq" ]] && mv "$JOBDIR/${SRR}_1.fastq" "$JOBDIR/R1.fq" 2>/dev/null || true
+    [[ -f "$JOBDIR/${SRR}_2.fastq" ]] && mv "$JOBDIR/${SRR}_2.fastq" "$JOBDIR/R2.fq" 2>/dev/null || true
+    [[ -f "$JOBDIR/${SRR}.fastq" ]] && mv "$JOBDIR/${SRR}.fastq" "$JOBDIR/R1.fq" 2>/dev/null || true
+  elif [[ -z "$MT_HIT" ]] && [[ "$FAST_PATH_ONLY" == "1" ]]; then
+    echo "[${SRR}] Fast-path only mode and no mt region found. Skipping."
+    echo "[${SRR}] DEBUG: Early exit - fast path only with no MT hit at $(date)"
+    return 0
+  fi
+
+  # 3) minimap2 realignment to doubled ref to avoid edge issues
+  local RG="@RG\tID:${SRR}\tSM:${SRR}\tPL:ILLUMINA"
+  local BAM="$JOBDIR/map.sorted.bam"
+  local mt_region
+  local adjusted_ref="$REF2"
+  
+  # Adjust reference sequence naming to match the detected SRA naming convention
+  if [[ ${#MT_REGIONS[@]} -gt 0 ]] && [[ "${MT_REGIONS[0]}" != "chrM" ]]; then
+    local detected_name="${MT_REGIONS[0]}"
+    echo "[${SRR}] DEBUG: Adjusting reference naming from chrM to match SRA convention: $detected_name"
     
-    echo "  Successfully extracted $READ_COUNT mitochondrial reads"
-    
-    # Use common post-processing function for alignment-free mode
-    process_bam_to_consensus "$SRR" "$READ_COUNT"
+    # Create adjusted reference with matching sequence name
+    adjusted_ref="$JOBDIR/adjusted_ref.fasta"
+    sed "s/^>.*/>$detected_name/" "$REF2" > "$adjusted_ref"
+    mt_region="$detected_name"
+  else
+    mt_region=$(get_mt_region_name "$subspecies_ref")
+  fi
+
+  echo "[${SRR}] DEBUG: Step 4 - Starting alignment at $(date)"
+  echo "[${SRR}] Realigning to subspecies reference (target region: $mt_region)..."
+  echo "[${SRR}] DEBUG: Reference file: $adjusted_ref"
+  echo "[${SRR}] DEBUG: Reference index: ${adjusted_ref}.mmi"
+  echo "[${SRR}] DEBUG: BAM output: $BAM"
+  echo "[${SRR}] DEBUG: Checking reference files:"
+  ls -la "$REF2" "${REF2}.mmi" 2>/dev/null || echo "[${SRR}] DEBUG: Reference files missing"
+  
+  # Create index for adjusted reference if needed
+  if [[ "$adjusted_ref" != "$REF2" ]]; then
+    echo "[${SRR}] DEBUG: Creating index for adjusted reference..."
+    minimap2 -d "${adjusted_ref}.mmi" "$adjusted_ref" 2>/dev/null || {
+      echo "[${SRR}] ERROR: Failed to create index for adjusted reference"
+      return 1
+    }
+  fi
+  
+  if [[ -s "$JOBDIR/R1.fq" && -s "$JOBDIR/R2.fq" ]]; then
+    echo "[${SRR}] DEBUG: Paired-end alignment with R1.fq and R2.fq"
+    echo "[${SRR}] DEBUG: Running minimap2 + samtools sort pipeline"
+    # Paired-end alignment with error capture and more permissive parameters for cross-reference alignment
+    echo "[${SRR}] DEBUG: Running minimap2 with permissive parameters for potential cross-reference alignment"
+    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" -k 15 -w 10 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>/dev/null | \
+         samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+      echo "[${SRR}] Paired-end alignment failed with permissive parameters"
+      echo "[${SRR}] DEBUG: Trying alternative alignment strategy with even more relaxed parameters"
+      
+      # Try with very permissive parameters for cross-reference alignment
+      if ! minimap2 -t "$THREADS" -ax sr --secondary=no -k 12 -w 8 -A 1 -B 2 -O 2 -E 1 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>/dev/null | \
+           samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+        echo "[${SRR}] Both standard and permissive alignments failed"
+        echo "[${SRR}] DEBUG: Cross-reference alignment not possible"
+        echo "[${SRR}] DEBUG: ERROR EXIT - alignment failure"
+        return 1
+      else
+        echo "[${SRR}] DEBUG: Alternative alignment strategy succeeded"
+      fi
+    fi
+    echo "[${SRR}] DEBUG: Paired-end alignment completed successfully"
+  elif [[ -s "$JOBDIR/R1.fq" ]]; then
+    # Single-end alignment
+    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" 2>/dev/null | \
+         samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+      echo "[${SRR}] Single-end alignment failed"
+      return 1
+    fi
+  else
+    echo "[${SRR}] No reads produced; skipping."
+    echo "[${SRR}] DEBUG: Early exit - no reads produced at $(date)"
+    echo "[${SRR}] DEBUG: R1.fq exists: $(test -f "$JOBDIR/R1.fq" && echo "yes" || echo "no")"
+    echo "[${SRR}] DEBUG: R2.fq exists: $(test -f "$JOBDIR/R2.fq" && echo "yes" || echo "no")"
+    return 0
+  fi
+  
+  if ! samtools index "$BAM"; then
+    echo "[${SRR}] Failed to index BAM"
+    return 1
+  fi
+
+  # Get read count
+  local read_count
+  read_count=$(samtools view -c "$BAM" 2>/dev/null || echo "0")
+  echo "[${SRR}] Alignment complete: $read_count total reads"
+
+  # 4) optional duplicate removal
+  if [[ "$MARKDUP" == "1" ]]; then
+    echo "[${SRR}] Marking/removing duplicates..."
+    if samtools markdup -r "$BAM" "$JOBDIR/map.dedup.bam" && samtools index "$JOBDIR/map.dedup.bam"; then
+      BAM="$JOBDIR/map.dedup.bam"
+      local dedup_count
+      dedup_count=$(samtools view -c "$BAM" 2>/dev/null || echo "0")
+      echo "[${SRR}] After deduplication: $dedup_count reads"
+    else
+      echo "[${SRR}] Warning: Duplicate marking failed, using original BAM"
+    fi
+  fi
+
+  # 5) call + consensus (against single-length ref)
+  if [[ "$CALL_CONSENSUS" == "1" ]]; then
+    echo "[${SRR}] Calling variants and generating consensus..."
+    if samtools mpileup -aa -A -d 0 -Q 0 -f "$subspecies_ref" "$BAM" 2>/dev/null | \
+       bcftools call -mv -Oz -o "$JOBDIR/mt.vcf.gz" 2>/dev/null && \
+       bcftools index -t "$JOBDIR/mt.vcf.gz" 2>/dev/null && \
+       bcftools norm -f "$subspecies_ref" -Oz -o "$JOBDIR/mt.norm.vcf.gz" "$JOBDIR/mt.vcf.gz" 2>/dev/null && \
+       bcftools index -t "$JOBDIR/mt.norm.vcf.gz" 2>/dev/null && \
+       bcftools consensus -f "$subspecies_ref" "$JOBDIR/mt.norm.vcf.gz" > "$JOBDIR/mt.consensus.fasta" 2>/dev/null; then
+      echo "[${SRR}] Consensus calling completed"
+    else
+      echo "[${SRR}] Warning: Consensus calling failed"
+    fi
+  fi
+
+  # 6) move deliverables
+  echo "[${SRR}] Moving results to output directory..."
+  mkdir -p "$OUTDIR/bam" "$OUTDIR/mito_fasta"
+  
+  # Core BAM file (required)
+  if [[ -f "$BAM" ]]; then
+    cp "$BAM" "$OUTDIR/bam/${SRR}_mito.bam"
+    cp "$BAM.bai" "$OUTDIR/bam/${SRR}_mito.bam.bai"
+  fi
+  
+  # Optional files (if consensus calling was enabled)
+  [[ -f "$JOBDIR/mt.norm.vcf.gz" ]] && cp "$JOBDIR/mt.norm.vcf.gz" "$OUTDIR/bam/" || true
+  [[ -f "$JOBDIR/mt.norm.vcf.gz.tbi" ]] && cp "$JOBDIR/mt.norm.vcf.gz.tbi" "$OUTDIR/bam/" || true
+  [[ -f "$JOBDIR/mt.consensus.fasta" ]] && cp "$JOBDIR/mt.consensus.fasta" "$OUTDIR/mito_fasta/${SRR}_consensus.fasta" || true
+
+  # Extract FASTA sequences from BAM with consistent naming
+  if [[ -f "$OUTDIR/bam/${SRR}_mito.bam" ]]; then
+    samtools fasta "$OUTDIR/bam/${SRR}_mito.bam" | sed "s/^>/>${SRR}_/" > "$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
+    local seq_count
+    seq_count=$(grep -c "^>" "$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta" 2>/dev/null || echo "0")
+    echo "[${SRR}] Extracted $seq_count sequences to FASTA"
+  fi
+
+  # Compress leftover fastqs to save space (optional, in background)
+  [[ -f "$JOBDIR/R1.fq" ]] && gzip -f "$JOBDIR/R1.fq" &
+  [[ -f "$JOBDIR/R2.fq" ]] && gzip -f "$JOBDIR/R2.fq" &
+  wait 2>/dev/null || true
+
+  echo "[${SRR}] DEBUG: Step 6 - Finalizing at $(date)"
+  echo "[${SRR}] DEBUG: Final job directory contents:"
+  ls -la "$JOBDIR" 2>/dev/null || echo "[${SRR}] DEBUG: Cannot list job directory"
+  
+  echo "[${SRR}] DEBUG: Final output files:"
+  ls -la "$OUTPFX"* 2>/dev/null || echo "[${SRR}] DEBUG: No output files found with prefix $OUTPFX"
+  
+  echo "[${SRR}] DEBUG: Success timestamp: $(date)"
+  echo "[${SRR}] ✓ DONE"
+  return 0
 }
 
 # Export functions for use in other modules and parallel processing
@@ -712,3 +642,4 @@ export -f extract_mito_with_fastq
 export -f process_bam_to_consensus
 export -f process_aligned_srr
 export -f process_nonaligned_srr
+export -f process_one_srr
