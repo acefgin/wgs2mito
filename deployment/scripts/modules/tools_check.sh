@@ -6,6 +6,11 @@
 check_tool_availability() {
     print_section "TOOL AVAILABILITY CHECK"
     
+    # Ensure TOOLS_AVAILABLE array is declared
+    if [[ ! -v TOOLS_AVAILABLE ]]; then
+        declare -gA TOOLS_AVAILABLE
+    fi
+    
     local required_tools=("samtools" "bcftools")
     local sra_tools=("sam-dump" "sra-stat" "fasterq-dump" "vdb-dump")
     local aligners=("bwa" "minimap2")
