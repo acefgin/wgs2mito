@@ -64,12 +64,12 @@ init_container() {
     mkdir -p /tmp/sra-cache
     
     # Configure temporary directories to use mounted storage if available
-    if [[ -d "/mnt/data1" ]]; then
-        export TMPDIR="/mnt/data1/tmp"
-        export TMP="/mnt/data1/tmp" 
-        export TEMP="/mnt/data1/tmp"
+    if [[ -d "/mnt/data/results" ]]; then
+        export TMPDIR="/mnt/data/results/temp"
+        export TMP="/mnt/data/results/temp" 
+        export TEMP="/mnt/data/results/temp"
         mkdir -p "$TMPDIR"
-        echo "Container using large storage for temporary files: $TMPDIR"
+        echo "Container using /mnt/data/results for temporary files: $TMPDIR"
     elif [[ -n "${TMPDIR:-}" ]] && [[ -d "$(dirname "${TMPDIR:-}")" ]]; then
         mkdir -p "$TMPDIR"
         echo "Container using configured temporary directory: $TMPDIR"
@@ -80,6 +80,11 @@ init_container() {
         mkdir -p "$TMPDIR"
         echo "Container using pipeline temp directory: $TMPDIR"
     fi
+    
+    # Configure fasterq-dump specific temp directory
+    export FASTERQ_TEMP_DIR="$TMPDIR/fasterq"
+    mkdir -p "$FASTERQ_TEMP_DIR"
+    echo "fasterq-dump temp directory: $FASTERQ_TEMP_DIR"
     
     # Configure resource allocation based on container limits
     configure_resources
