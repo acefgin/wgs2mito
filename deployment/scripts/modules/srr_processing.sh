@@ -362,7 +362,7 @@ extract_mito_adaptive_streaming() {
         fi
     done
     
-    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump --aligned-region extraction + realignment unsuccessful for all detected regions"fix
+    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump --aligned-region extraction + realignment unsuccessful for all detected regions"
     
     # Fallback to streaming alignment
     echo "  ${BLUE}${GEAR_SYMBOL}${NC} Falling back to direct streaming FASTQ + minimap2 alignment..."
