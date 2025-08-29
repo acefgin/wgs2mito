@@ -239,10 +239,32 @@ extract_mito_with_minimap2_streaming() {
     echo "  Extracting reads aligned to region: $mt_region"
     
     # Streaming pipeline: fasterq-dump -> minimap2 -> filter MT -> BAM
+    # Use background process for progress monitoring
     if (fasterq-dump --stdout --no-cache -t "$fq_tmp" "$srr" 2>/dev/null | \
         minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
         samtools view -b -h -F 4 - | \
-        samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
+        samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null &
+    then
+        local pipeline_pid=$!
+        
+        # Monitor the pipeline if monitor_progress function is available
+        if declare -f monitor_progress >/dev/null 2>&1; then
+            if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$pipeline_pid" "fasterq-dump + minimap2 streaming" "$job_index"; then
+                # Pipeline completed successfully
+                wait "$pipeline_pid" 2>/dev/null || true
+            else
+                # Pipeline failed or was interrupted
+                kill "$pipeline_pid" 2>/dev/null || true
+                wait "$pipeline_pid" 2>/dev/null || true
+                # Clean up process-specific temp directory
+                rm -rf "$fq_tmp" 2>/dev/null || true
+                log_error "$srr" "streaming alignment" "Pipeline interrupted or failed"
+                return 1
+            fi
+        else
+            # No progress monitoring available, just wait
+            wait "$pipeline_pid"
+        fi
         
         # Clean up process-specific temp directory
         rm -rf "$fq_tmp" 2>/dev/null || true

@@ -81,12 +81,96 @@ alias mito-clean-old='find /mnt/data/results -type f -mtime +7 -delete && echo "
 # Update only scripts folder with no cache (rebuilds scripts layer only)
 alias mito-update-scripts='docker build --no-cache --target stage-1 -t mito-pipeline-aws .'
 
+# Subspecies-specific aliases for targeted analysis
+alias mito-run-mus='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v /mnt/data/results:/pipeline/results:rw \
+    -e PARALLEL_JOBS=8 \
+    -e THREADS_PER_JOB=1 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e SUBSPECIES_REF=musculus \
+    -e ENABLE_SUBSPECIES_DETECTION=false \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+alias mito-run-cas='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v /mnt/data/results:/pipeline/results:rw \
+    -e PARALLEL_JOBS=8 \
+    -e THREADS_PER_JOB=1 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e SUBSPECIES_REF=castaneus \
+    -e ENABLE_SUBSPECIES_DETECTION=false \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+alias mito-run-dom='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v /mnt/data/results:/pipeline/results:rw \
+    -e PARALLEL_JOBS=8 \
+    -e THREADS_PER_JOB=1 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e SUBSPECIES_REF=domesticus \
+    -e ENABLE_SUBSPECIES_DETECTION=false \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+# Subspecies-specific with custom file input
+alias mito-run-mus-file='function _mito_run_mus_file() { 
+    docker run -d \
+        -v $(pwd)/data:/data:ro \
+        -v /mnt/data/results:/pipeline/results:rw \
+        -e PARALLEL_JOBS=8 \
+        -e THREADS_PER_JOB=1 \
+        -e ENABLE_ALIGNMENT_MODE=true \
+        -e ALIGNMENT_MODE=adaptive \
+        -e SUBSPECIES_REF=musculus \
+        -e ENABLE_SUBSPECIES_DETECTION=false \
+        mito-pipeline-aws process "$1"; 
+}; _mito_run_mus_file'
+
+alias mito-run-cas-file='function _mito_run_cas_file() { 
+    docker run -d \
+        -v $(pwd)/data:/data:ro \
+        -v /mnt/data/results:/pipeline/results:rw \
+        -e PARALLEL_JOBS=8 \
+        -e THREADS_PER_JOB=1 \
+        -e ENABLE_ALIGNMENT_MODE=true \
+        -e ALIGNMENT_MODE=adaptive \
+        -e SUBSPECIES_REF=castaneus \
+        -e ENABLE_SUBSPECIES_DETECTION=false \
+        mito-pipeline-aws process "$1"; 
+}; _mito_run_cas_file'
+
+alias mito-run-dom-file='function _mito_run_dom_file() { 
+    docker run -d \
+        -v $(pwd)/data:/data:ro \
+        -v /mnt/data/results:/pipeline/results:rw \
+        -e PARALLEL_JOBS=8 \
+        -e THREADS_PER_JOB=1 \
+        -e ENABLE_ALIGNMENT_MODE=true \
+        -e ALIGNMENT_MODE=adaptive \
+        -e SUBSPECIES_REF=domesticus \
+        -e ENABLE_SUBSPECIES_DETECTION=false \
+        mito-pipeline-aws process "$1"; 
+}; _mito_run_dom_file'
+
 echo "Mito Pipeline aliases loaded! Available commands:"
 echo ""
 echo "  mito-run           - Run with your default settings (PARALLEL_JOBS=8, THREADS_PER_JOB=1)"
 echo "  mito-run-file FILE - Run with custom input file"
 echo "  mito-interactive   - Interactive mode with your settings"
 echo "  mito-run-fast      - Legacy alignment-free mode (faster)"
+echo ""
+echo "  SUBSPECIES-SPECIFIC COMMANDS:"
+echo "  mito-run-mus       - Run with M.m.musculus reference (laboratory strain)"
+echo "  mito-run-cas       - Run with M.m.castaneus reference (Southeast Asian)"
+echo "  mito-run-dom       - Run with M.m.domesticus reference (Western European)"
+echo "  mito-run-mus-file  - Run musculus with custom input file"
+echo "  mito-run-cas-file  - Run castaneus with custom input file"
+echo "  mito-run-dom-file  - Run domesticus with custom input file"
+echo ""
+echo "  MANAGEMENT COMMANDS:"
 echo "  mito-logs          - Show logs from last container"
 echo "  mito-status        - Show running containers"
 echo "  mito-stop          - Stop all mito containers"
@@ -98,3 +182,4 @@ echo "  mito-clean-old     - Clean old results (>7 days)"
 echo "  mito-update-scripts- Update scripts folder only (no-cache rebuild)"
 echo ""
 echo "Your default command is now just: mito-run"
+echo "For subspecies-specific analysis: mito-run-mus, mito-run-cas, or mito-run-dom"
