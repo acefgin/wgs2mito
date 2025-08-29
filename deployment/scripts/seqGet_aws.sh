@@ -660,6 +660,7 @@ check_sra_alignments() {
 extract_mito_with_sam_dump() {
     local srr="$1"
     local region="$2"  # chrM or MT
+    local job_index="${3:-}"  # Optional job index for parallel processing
     
     echo "  Attempting sam-dump extraction for region: $region (keeping original alignments)"
     
@@ -680,7 +681,7 @@ extract_mito_with_sam_dump() {
     if (sam-dump --aligned-region "$region" "$S3_PATH" | samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") &
     then
         SAM_PID=$!
-        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region)"; then
+        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region)" "$job_index"; then
             local read_count
             if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
                 echo "  Successfully extracted $read_count reads with sam-dump ($region)"
@@ -694,7 +695,7 @@ extract_mito_with_sam_dump() {
     if (sam-dump --aligned-region "$region" "$srr" | samtools view -b - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") &
     then
         SAM_PID=$!
-        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region, direct)"; then
+        if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$SAM_PID" "sam-dump extraction ($region, direct)" "$job_index"; then
             local read_count
             if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
                 echo "  Successfully extracted $read_count reads with sam-dump ($region, direct)"
@@ -709,6 +710,7 @@ extract_mito_with_sam_dump() {
 # Function to extract MT reads using minimap2 streaming alignment
 extract_mito_with_minimap2_streaming() {
     local srr="$1"
+    local job_index="${2:-}"  # Optional job index for parallel processing
     local subspecies_ref=$(select_subspecies_reference "$srr")
     
     echo "  Using minimap2 streaming alignment (no index required)..."
@@ -765,6 +767,7 @@ extract_mito_with_minimap2_streaming() {
 # Function to extract MT reads using adaptive streaming (sam-dump + realignment fallback)
 extract_mito_adaptive_streaming() {
     local srr="$1"
+    local job_index="${2:-}"  # Optional job index for parallel processing
     local subspecies_ref=$(select_subspecies_reference "$srr")
     
     echo "  Using adaptive streaming: trying sam-dump + realignment first..."
@@ -774,13 +777,17 @@ extract_mito_adaptive_streaming() {
         echo "  Attempting to extract existing alignments and realign to subspecies reference..."
         
         # Extract existing alignments and realign to subspecies reference
+        local mt_region=$(get_mt_region_name "$subspecies_ref")
+        echo "  Target mitochondrial region: $mt_region"
+        
         for region in "chrM" "MT"; do
             echo "  Trying sam-dump for region: $region"
             
             if (sam-dump --aligned-region "$region" "$srr" 2>/dev/null | \
                 samtools fastq - 2>/dev/null | \
                 minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
-                samtools view -b -h -F 4 - > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
+                samtools view -b -h -F 4 - | \
+                samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
                 
                 local read_count
                 if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
@@ -793,12 +800,13 @@ extract_mito_adaptive_streaming() {
     
     # Fallback to streaming alignment
     echo "  Falling back to direct streaming alignment..."
-    extract_mito_with_minimap2_streaming "$srr"
+    extract_mito_with_minimap2_streaming "$srr" "$job_index"
 }
 
 # Function to extract MT sequences using streaming fasterq-dump (original alignment-free version)
 extract_mito_original_fastq() {
     local srr="$1"
+    local job_index="${2:-}"  # Optional job index for parallel processing
     
     echo "  Using streaming fasterq-dump approach to extract FASTA sequences (no alignment)..."
     
@@ -908,6 +916,7 @@ extract_mito_original_fastq() {
 # Main function to extract MT sequences - supports both alignment and alignment-free modes
 extract_mito_with_fastq() {
     local srr="$1"
+    local job_index="${2:-}"  # Optional job index for parallel processing
     
     if [[ "$ENABLE_ALIGNMENT_MODE" == "true" ]]; then
         echo "  ${BLUE}${GEAR_SYMBOL}${NC} ALIGNMENT PIPELINE: Using subspecies-specific reference alignment for optimal results"
@@ -915,23 +924,23 @@ extract_mito_with_fastq() {
         case "$ALIGNMENT_MODE" in
             "streaming") 
                 if [[ "$PREFERRED_ALIGNER" == "minimap2" ]]; then
-                    extract_mito_with_minimap2_streaming "$srr"
+                    extract_mito_with_minimap2_streaming "$srr" "$job_index"
                 else
                     log_error "$srr" "aligner not supported" "Only minimap2 is currently supported for streaming alignment"
                     return 1
                 fi
                 ;;
             "adaptive") 
-                extract_mito_adaptive_streaming "$srr"
+                extract_mito_adaptive_streaming "$srr" "$job_index"
                 ;;
             *) 
                 log_warning "Unknown alignment mode: $ALIGNMENT_MODE, falling back to streaming"
-                extract_mito_with_minimap2_streaming "$srr"
+                extract_mito_with_minimap2_streaming "$srr" "$job_index"
                 ;;
         esac
     else
         echo "  ${YELLOW}${WARNING_SYMBOL}${NC} FALLBACK MODE: Alignment disabled - extracting sequences directly (reduced accuracy)"
-        extract_mito_original_fastq "$srr"
+        extract_mito_original_fastq "$srr" "$job_index"
     fi
 }
 
@@ -1103,10 +1112,10 @@ process_aligned_srr() {
     echo -e "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment adds accuracy)..."
     
     # Try chrM region first, then MT region if chrM fails
-    if extract_mito_with_sam_dump "$SRR" "chrM"; then
+    if extract_mito_with_sam_dump "$SRR" "chrM" "$INDEX"; then
         READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
         log_success "$SRR" "sam-dump chrM extraction" "$INDEX"
-    elif extract_mito_with_sam_dump "$SRR" "MT"; then
+    elif extract_mito_with_sam_dump "$SRR" "MT" "$INDEX"; then
         READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
         log_success "$SRR" "sam-dump MT extraction" "$INDEX"
     else
@@ -1114,7 +1123,7 @@ process_aligned_srr() {
         log_error "$SRR" "sam-dump + alignment" "Failed to extract reads with sam-dump, falling back to streaming alignment approach" "$INDEX"
         
         # Fallback to streaming alignment approach  
-        if extract_mito_with_fastq "$SRR"; then
+        if extract_mito_with_fastq "$SRR" "$INDEX"; then
             READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
             log_success "$SRR" "streaming alignment pipeline (fallback)" "$INDEX"
         else
@@ -1144,6 +1153,7 @@ process_aligned_srr() {
 # Function to process a single SRR with known alignment status (non-aligned)
 process_nonaligned_srr() {
     local SRR="$1"
+    local INDEX="${2:-}"
     local SRR_SUCCESS=true
     local READ_COUNT=0
     
@@ -1151,18 +1161,18 @@ process_nonaligned_srr() {
     echo "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Streaming FASTQ → Real-time alignment → Mitochondrial filtering"
     echo "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment ensures accuracy)..."
     
-    if extract_mito_with_fastq "$SRR"; then
+    if extract_mito_with_fastq "$SRR" "$INDEX"; then
         READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "streaming alignment pipeline"
+        log_success "$SRR" "streaming alignment pipeline" "$INDEX"
     else
-        log_error "$SRR" "streaming alignment pipeline" "Failed to stream, align, and extract mitochondrial reads"
+        log_error "$SRR" "streaming alignment pipeline" "Failed to stream, align, and extract mitochondrial reads" "$INDEX"
         SRR_SUCCESS=false
     fi
     
     # Check if we got any reads
     if [[ "$SRR_SUCCESS" == false ]] || [[ "${READ_COUNT:-0}" -eq 0 ]]; then
         if [[ "${READ_COUNT:-0}" -eq 0 ]]; then
-            log_error "$SRR" "no reads" "No mitochondrial reads found"
+            log_error "$SRR" "no reads" "No mitochondrial reads found" "$INDEX"
         fi
         echo "  WARNING: Skipping $SRR due to extraction failure or no mitochondrial reads"
         cleanup_failed_srr "$SRR"
