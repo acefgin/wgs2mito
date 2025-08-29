@@ -70,8 +70,7 @@ setup_configuration() {
     # OUTDIR will be set later in setup_storage_directories() based on environment detection
     export OUTDIR="${OUTDIR:-}"
     export REF="${REF:-/pipeline/reference/reference_mt.fasta}"
-    export ERROR_LOG="$OUTDIR/processing_errors.log"
-    export SUCCESS_LOG="$OUTDIR/processing_success.log"
+    # Log paths will be set after OUTDIR is configured in setup_storage_directories()
 
     # Parallel processing configuration
     export PARALLEL_JOBS="${PARALLEL_JOBS:-$(nproc)}"
@@ -199,11 +198,17 @@ setup_storage_directories() {
     export FASTERQ_OUTPUT_DIR="$OUTDIR/mito_fasta"
     mkdir -p "$FASTERQ_TEMP_DIR" "$FASTERQ_OUTPUT_DIR"
     
+    # Set log paths now that OUTDIR is configured
+    export ERROR_LOG="$OUTDIR/processing_errors.log"
+    export SUCCESS_LOG="$OUTDIR/processing_success.log"
+    
     echo "Configured storage directories:"
     echo "  Output directory: $OUTDIR"
     echo "  Temp directory: $TMPDIR"
     echo "  SRA cache: $SRA_CACHE"
     echo "  fasterq-dump temp: $FASTERQ_TEMP_DIR"
+    echo "  Error log: $ERROR_LOG"
+    echo "  Success log: $SUCCESS_LOG"
 }
 
 # Color and formatting functions (define early so they can be used throughout)

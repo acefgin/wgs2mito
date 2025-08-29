@@ -7,7 +7,7 @@
 alias mito-run='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -24,7 +24,7 @@ alias mito-run-file='function _mito_run_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -41,7 +41,7 @@ alias mito-run-file='function _mito_run_file() {
 alias mito-interactive='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -57,7 +57,7 @@ alias mito-interactive='docker run -it --rm \
 alias mito-run-fast='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -120,7 +120,7 @@ alias mito-update-scripts='docker build --no-cache --target stage-1 -t mito-pipe
 alias mito-run-high='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=4 \
     -e THREADS_PER_JOB=8 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -136,7 +136,7 @@ alias mito-run-high='docker run -d \
 alias mito-run-conservative='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=2 \
     -e THREADS_PER_JOB=2 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -152,7 +152,7 @@ alias mito-run-conservative='docker run -d \
 alias mito-run-debug='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=1 \
     -e THREADS_PER_JOB=1 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -168,7 +168,7 @@ alias mito-run-debug='docker run -it --rm \
 alias mito-run-mus='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -185,7 +185,7 @@ alias mito-run-mus='docker run -d \
 alias mito-run-cas='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -202,7 +202,7 @@ alias mito-run-cas='docker run -d \
 alias mito-run-dom='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -221,7 +221,7 @@ alias mito-run-mus-file='function _mito_run_mus_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -240,7 +240,7 @@ alias mito-run-cas-file='function _mito_run_cas_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -259,7 +259,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
