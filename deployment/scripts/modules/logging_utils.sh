@@ -76,10 +76,11 @@ _get_human_size() {
 
 _update_parallel_status() {
     local file="$1" human_size="$2" current_time="$3" last_status_update="$4"
-    # Update every 10 seconds for balanced performance and visibility
-    if [[ $((current_time - last_status_update)) -ge 10 ]]; then
+    # Update every 5 seconds for better visibility during long operations
+    if [[ $((current_time - last_status_update)) -ge 5 ]]; then
         update_job_status "CURRENT_FILE" "$(basename "$file")"
         update_job_status "CURRENT_SIZE" "$human_size"
+        update_job_status "LAST_UPDATE" "$current_time"
         echo "$current_time"
     else
         echo "$last_status_update"
@@ -266,6 +267,42 @@ update_job_status() {
     fi
 }
 
+# Enhanced function to monitor file-based operations with progress tracking
+monitor_operation_with_file() {
+    local operation_name="$1"
+    local output_file="$2"
+    local pid="$3"
+    local estimated_duration="${4:-300}"  # Default 5 minutes
+    
+    update_job_status "CURRENT_FILE" "$(basename "$output_file")"
+    update_job_status "CURRENT_SIZE" "0"
+    
+    local start_time=$(date +%s)
+    local last_update=$start_time
+    
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 2
+        local current_time=$(date +%s)
+        local elapsed=$((current_time - start_time))
+        
+        if [[ -f "$output_file" ]]; then
+            local file_size=$(_get_human_size "$output_file")
+            last_update=$(_update_parallel_status "$output_file" "$file_size" "$current_time" "$last_update")
+            
+            # Update progress percentage based on elapsed time vs estimated duration
+            local progress_pct=$((elapsed * 100 / estimated_duration))
+            [[ $progress_pct -gt 95 ]] && progress_pct=95  # Cap at 95% until completion
+            update_job_status "PROGRESS_PCT" "$progress_pct"
+        fi
+    done
+    
+    # Final update
+    if [[ -f "$output_file" ]]; then
+        local final_size=$(_get_human_size "$output_file")
+        update_job_status "CURRENT_SIZE" "$final_size"
+    fi
+}
+
 # Finalize logs at end of processing
 finalize_logs() {
     local total_processed="$1" successful="$2" failed="$3"
@@ -288,6 +325,7 @@ export -f monitor_progress
 export -f atomic_increment
 export -f atomic_append
 export -f update_job_status
+export -f monitor_operation_with_file
 export -f finalize_logs
 
 # Export helper functions for parallel processing

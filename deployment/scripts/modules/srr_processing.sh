@@ -327,6 +327,8 @@ process_one_srr() {
 
   # 0) prefetch (metadata only for mitochondrial analysis)
   echo "[${SRR}] DEBUG: Step 0 - Starting prefetch phase at $(date)"
+  update_job_status "STEP" "prefetch"
+  update_job_status "PROGRESS_PCT" "5"
   echo "[${SRR}] Checking SRA accessibility and prefetching metadata..."
   echo "[${SRR}] DEBUG: Running prefetch with max-size 1G"
   
@@ -350,6 +352,8 @@ process_one_srr() {
 
   # 1) FAST PATH: try detected mt contig names from header cache, with fallback to common names
   echo "[${SRR}] DEBUG: Step 1 - Starting fast path phase at $(date)"
+  update_job_status "STEP" "fast-path-detection"
+  update_job_status "PROGRESS_PCT" "15"
   local MT_HIT=""
   local MT_REGIONS=()
   
@@ -367,6 +371,8 @@ process_one_srr() {
   fi
   
   if [[ "$FAST_PATH_ONLY" != "1" || "$is_aligned" == "aligned" ]]; then
+    update_job_status "STEP" "sam-dump-extraction"
+    update_job_status "PROGRESS_PCT" "25"
     echo "[${SRR}] Trying fast-path with sam-dump --aligned-region..."
     echo "[${SRR}] DEBUG: Testing ${#MT_REGIONS[@]} mitochondrial regions: ${MT_REGIONS[*]}"
     
@@ -412,6 +418,8 @@ process_one_srr() {
 
   # Select reference for realignment
   echo "[${SRR}] DEBUG: Step 2 - Starting reference selection at $(date)"
+  update_job_status "STEP" "reference-selection"
+  update_job_status "PROGRESS_PCT" "35"
   local subspecies_ref
   subspecies_ref=$(select_subspecies_reference "$SRR")
   echo "[${SRR}] DEBUG: Selected reference: $subspecies_ref"
@@ -437,6 +445,8 @@ process_one_srr() {
 
   # 2) Process reads based on fast-path result
   echo "[${SRR}] DEBUG: Step 3 - Processing reads based on fast-path result at $(date)"
+  update_job_status "STEP" "reads-processing"
+  update_job_status "PROGRESS_PCT" "45"
   if [[ -n "$MT_HIT" ]]; then
     echo "[${SRR}] Fast-path success → converting to FASTQ for realignment"
     echo "[${SRR}] DEBUG: Converting BAM to FASTQ files"
@@ -453,6 +463,8 @@ process_one_srr() {
   fi
 
   if [[ -z "$MT_HIT" ]] && [[ "$FAST_PATH_ONLY" != "1" ]]; then
+    update_job_status "STEP" "fasterq-dump-fallback"
+    update_job_status "PROGRESS_PCT" "55"
     echo "[${SRR}] Fast-path miss → fallback to fasterq-dump"
     echo "[${SRR}] DEBUG: Starting fasterq-dump fallback at $(date)"
     # Note: Disk space checked at pipeline level for efficiency
@@ -501,6 +513,8 @@ process_one_srr() {
   fi
 
   echo "[${SRR}] DEBUG: Step 4 - Starting alignment at $(date)"
+  update_job_status "STEP" "alignment"
+  update_job_status "PROGRESS_PCT" "70"
   echo "[${SRR}] Realigning to subspecies reference (target region: $mt_region)..."
   echo "[${SRR}] DEBUG: Reference file: $adjusted_ref"
   echo "[${SRR}] DEBUG: Reference index: ${adjusted_ref}.mmi"
@@ -578,6 +592,8 @@ process_one_srr() {
   fi
 
   # 5) call + consensus (against single-length ref)
+  update_job_status "STEP" "consensus-calling"
+  update_job_status "PROGRESS_PCT" "85"
   if [[ "$CALL_CONSENSUS" == "1" ]]; then
     echo "[${SRR}] Calling variants and generating consensus..."
     if samtools mpileup -aa -A -d 0 -Q 0 -f "$subspecies_ref" "$BAM" 2>/dev/null | \
@@ -608,6 +624,8 @@ process_one_srr() {
   [[ -f "$JOBDIR/mt.consensus.fasta" ]] && cp "$JOBDIR/mt.consensus.fasta" "$OUTDIR/mito_fasta/${SRR}_consensus.fasta" || true
 
   # Extract FASTA sequences from BAM with consistent naming
+  update_job_status "STEP" "finalizing"
+  update_job_status "PROGRESS_PCT" "95"
   if [[ -f "$OUTDIR/bam/${SRR}_mito.bam" ]]; then
     samtools fasta "$OUTDIR/bam/${SRR}_mito.bam" | sed "s/^>/>${SRR}_/" > "$OUTDIR/mito_fasta/${SRR}_mito_sequences.fasta"
     local seq_count
