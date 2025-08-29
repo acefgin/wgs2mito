@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # SRR Processing Functions Module
 # Handles all SRR sequence extraction and processing logic
+#
+# ESSENTIAL FUNCTIONS FOR seqGet_aws.sh PIPELINE:
+# - extract_mito_with_sam_dump(): Simple sam-dump extraction (from seqGet.sh)
+# - extract_mito_with_fastq(): Main dispatcher function for alignment modes
+# - extract_mito_adaptive_streaming(): Advanced pipeline with auto-detection + realignment
+# - extract_mito_with_minimap2_streaming(): Direct streaming alignment
+# - extract_mito_original_fastq(): Fallback alignment-free mode
+# - detect_mito_contigs(): Auto-detection for adaptive mode
+# - process_aligned_srr() / process_nonaligned_srr(): Main processing functions
+# - process_bam_to_consensus(): Common post-processing
 
 # Function to auto-detect mitochondrial contigs from SAM header
 # Returns list of candidate mitochondrial contig names with read counts
@@ -21,21 +31,6 @@ detect_mito_contigs() {
         return 1
     fi
     
-    # First, test if sam-dump can access this SRR at all
-    local test_output
-    if ! test_output=$(timeout 60 sam-dump "$srr" 2>/dev/null | head -1); then
-        if [[ "$verbose" == "true" ]]; then
-            echo "  sam-dump cannot access $srr (timeout or error)"
-        fi
-        return 1
-    fi
-    
-    if [[ -z "$test_output" ]]; then
-        if [[ "$verbose" == "true" ]]; then
-            echo "  $srr appears to be reads-only (no aligned data available)"
-        fi
-        return 1
-    fi
     
     # Construct S3 path for AWS Open Data Registry access
     SRR_PREFIX="${srr:0:6}"
@@ -46,8 +41,8 @@ detect_mito_contigs() {
     local candidates
     
     # Get candidate mito contigs from header by name or by length window (14k-20k bp)
-    # Use -r option to force header reconstruction, limit to first 1000 lines to get just headers efficiently
-    candidates=$(sam-dump -r "$header_source" 2>/dev/null | head -1000 | grep '^@SQ' | awk '
+    # Use -r option with reduced timeout and fewer lines for efficiency
+    candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
         {
             sn=""; ln="";
             for(i=1;i<=NF;i++){
@@ -65,7 +60,7 @@ detect_mito_contigs() {
             echo "  Fallback to direct SRR access for header..."
         fi
         header_source="$srr"
-        candidates=$(sam-dump -r "$header_source" 2>/dev/null | head -1000 | grep '^@SQ' | awk '
+        candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
             {
                 sn=""; ln="";
                 for(i=1;i<=NF;i++){
@@ -134,10 +129,10 @@ detect_mito_contigs() {
 
 
 
-# Function to extract MT reads using sam-dump with auto-detected mito contigs
+# Function to extract MT reads using sam-dump (simplified from seqGet.sh)
 extract_mito_with_sam_dump() {
     local srr="$1"
-    local region="${2:-}"  # Optional specific region, will auto-detect if not provided
+    local region="${2:-chrM}"  # Default to chrM if not specified
     local job_index="${3:-}"  # Optional job index for parallel processing
     
     # Check if sam-dump is available
@@ -146,35 +141,6 @@ extract_mito_with_sam_dump() {
         log_error "$srr" "sam-dump missing" "sam-dump command not found"
         return 1
     fi
-    
-    # Auto-detect mitochondrial contig if not specified
-    local mito_contig="$region"
-    if [[ -z "$mito_contig" ]]; then
-        echo "  Auto-detecting mitochondrial contig for $srr..."
-        if mito_contig=$(detect_mito_contigs "$srr" true); then
-            echo "  Detected optimal mitochondrial contig: $mito_contig"
-        else
-            echo "  Auto-detection failed, falling back to standard region names..."
-            # Fallback to trying standard names
-            for fallback_region in "chrM" "MT" "chrMT"; do
-                echo "  Trying fallback region: $fallback_region"
-                if extract_mito_with_sam_dump_region "$srr" "$fallback_region" "$job_index"; then
-                    return 0
-                fi
-            done
-            return 1
-        fi
-    fi
-    
-    # Extract using the detected/specified mitochondrial contig
-    extract_mito_with_sam_dump_region "$srr" "$mito_contig" "$job_index"
-}
-
-# Helper function to extract MT reads using sam-dump with a specific region
-extract_mito_with_sam_dump_region() {
-    local srr="$1"
-    local region="$2"
-    local job_index="${3:-}"  # Optional job index for parallel processing
     
     echo "  Attempting sam-dump extraction for region: $region (keeping original alignments)"
     
@@ -213,6 +179,7 @@ extract_mito_with_sam_dump_region() {
     
     return 1
 }
+
 
 # Function to extract MT reads using minimap2 streaming alignment
 extract_mito_with_minimap2_streaming() {
@@ -611,20 +578,23 @@ process_aligned_srr() {
     echo -e "  ${BLUE}${INFO_SYMBOL}${NC} Alignment pipeline: Extracting reads → Aligning to subspecies reference → Quality filtering"
     echo -e "  ${YELLOW}${INFO_SYMBOL}${NC} This may take several minutes for large datasets (alignment adds accuracy)..."
     
-    # Use enhanced sam-dump with auto-detection (no specific region needed)
-    if extract_mito_with_sam_dump "$SRR" "" "$INDEX"; then
+    # Try chrM region first, then MT region if chrM fails (based on seqGet.sh approach)
+    if extract_mito_with_sam_dump "$SRR" "chrM" "$INDEX"; then
         READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-        log_success "$SRR" "sam-dump auto-detected extraction" "$INDEX"
+        log_success "$SRR" "sam-dump chrM extraction" "$INDEX"
+    elif extract_mito_with_sam_dump "$SRR" "MT" "$INDEX"; then
+        READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
+        log_success "$SRR" "sam-dump MT extraction" "$INDEX"
     else
-        echo "  sam-dump with auto-detection failed, falling back to streaming alignment approach"
-        log_error "$SRR" "sam-dump + alignment" "Failed to extract reads with enhanced sam-dump, falling back to streaming alignment approach" "$INDEX"
+        echo "  sam-dump failed for both chrM and MT regions"
+        log_error "$SRR" "sam-dump" "Failed to extract reads with sam-dump, falling back to streaming approach" "$INDEX"
         
-        # Fallback to streaming alignment approach  
+        # Fallback to streaming fasterq-dump approach
         if extract_mito_with_fastq "$SRR" "$INDEX"; then
             READ_COUNT=$(samtools view -c "$OUTDIR/bam/${SRR}_mito.unsorted.bam" 2>/dev/null || echo "0")
-            log_success "$SRR" "streaming alignment pipeline (fallback)" "$INDEX"
+            log_success "$SRR" "streaming alignment fallback" "$INDEX"
         else
-            log_error "$SRR" "alignment pipeline" "Both enhanced sam-dump+alignment and streaming alignment approaches failed" "$INDEX"
+            log_error "$SRR" "streaming fallback" "Both sam-dump and streaming approaches failed" "$INDEX"
             SRR_SUCCESS=false
         fi
     fi
@@ -687,7 +657,6 @@ process_nonaligned_srr() {
 # Export functions for use in other modules and parallel processing
 export -f detect_mito_contigs
 export -f extract_mito_with_sam_dump
-export -f extract_mito_with_sam_dump_region
 export -f extract_mito_with_minimap2_streaming
 export -f extract_mito_adaptive_streaming
 export -f extract_mito_original_fastq

@@ -352,30 +352,10 @@ check_sra_alignments() {
         return 1
     fi
     
-    # # Method 1: Try vdb-dump to check if alignment table exists
-    # if [[ "${TOOLS_AVAILABLE[vdb-dump]:-false}" == "true" ]]; then
-    #     echo "  Checking alignment table with vdb-dump..."
-    #     if vdb-dump --info "$srr" 2>/dev/null | grep -q "table:ALIGNMENT\|table:PRIMARY_ALIGNMENT"; then
-    #         echo "  SRA alignments detected for $srr (alignment table found)"
-    #         return 0
-    #     fi
-    # fi
-    
-    # # Method 2: Try sra-stat if available (but don't rely on it completely)
-    # if command -v sra-stat >/dev/null 2>&1; then
-    #     echo "  Checking with sra-stat..."
-    #     local stat_output
-    #     if stat_output=$(sra-stat --meta "$srr" 2>/dev/null); then
-    #         if echo "$stat_output" | grep -q "aligned\|alignment\|ALIGNMENT"; then
-    #             echo "  SRA alignments detected for $srr (sra-stat indicates alignments)"
-    #             return 0
-    #         fi
-    #     fi
-    # fi
     
     # Method 3: Check if sam-dump header extraction works (fast test)
     echo "  Testing sam-dump header extraction..."
-    if timeout 60 sam-dump --header "$srr" 2>/dev/null | head -10 | grep -q "@SQ\|@HD"; then
+    if timeout 60 sam-dump -r "$srr" 2>/dev/null | head -10 | grep -q "@SQ\|@HD"; then
         echo "  SRA alignments detected for $srr (sam-dump header works)"
         return 0
     fi
