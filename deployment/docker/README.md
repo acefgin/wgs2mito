@@ -242,7 +242,7 @@ export THREADS_PER_JOB=2
 ### Run Integration Tests
 ```bash
 # Test Google Drive integration
-docker-compose run mito-pipeline /pipeline/scripts/test_gdrive_integration.sh
+docker-compose run mito-pipeline /pipeline/scripts/utilities/test_gdrive_integration.sh
 
 # Test pipeline components
 docker-compose run mito-pipeline samtools --version

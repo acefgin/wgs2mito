@@ -19,10 +19,17 @@ deployment/
 ├── scripts/                    # Deployment and container scripts
 │   ├── seqGet_aws.sh          # AWS-optimized pipeline script (alignment-free + alignment modes)
 │   ├── upload_to_gdrive.sh    # Standalone Google Drive upload script
-│   ├── setup_aws_environment.sh # EC2 environment setup
-│   ├── container_entrypoint.sh # Docker container entrypoint
-│   ├── monitor_container.sh    # Container monitoring
-│   ├── benchmark_container.sh  # Container performance testing
+│   ├── utilities/             # Utility scripts
+│   │   ├── setup_aws_environment.sh # EC2 environment setup
+│   │   ├── container_entrypoint.sh # Docker container entrypoint
+│   │   ├── monitor_container.sh    # Container monitoring
+│   │   ├── benchmark_container.sh  # Container performance testing
+│   │   ├── cleanup_uploaded_fasta.sh # FASTA cleanup utility
+│   │   ├── storage_optimization.sh # Storage optimization
+│   │   ├── test_alignment_mode.sh  # Alignment mode testing
+│   │   ├── test_gdrive_integration.sh # Google Drive integration testing
+│   │   ├── gdrive_config_example.sh # Google Drive config example
+│   │   └── drive_upload_user_device_oauth.py # OAuth helper for Google Drive
 │   └── deploy-scripts/         # Build and deployment utilities
 │       └── build-and-push.sh  # ECR build and push automation
 │

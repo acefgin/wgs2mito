@@ -58,10 +58,17 @@ rodent_mt_seq/
     ├── scripts/                       # 🔧 Deployment scripts
     │   ├── seqGet_aws.sh              # AWS-optimized pipeline (alignment-free + alignment modes)
     │   ├── upload_to_gdrive.sh        # Google Drive upload utility
-    │   ├── setup_aws_environment.sh   # EC2 setup automation
-    │   ├── container_entrypoint.sh    # Docker entrypoint
-    │   ├── monitor_container.sh       # Container monitoring
-    │   ├── benchmark_container.sh     # Performance testing
+    │   ├── utilities/                 # Utility scripts
+    │   │   ├── setup_aws_environment.sh   # EC2 setup automation
+    │   │   ├── container_entrypoint.sh    # Docker entrypoint
+    │   │   ├── monitor_container.sh       # Container monitoring
+    │   │   ├── benchmark_container.sh     # Performance testing
+    │   │   ├── cleanup_uploaded_fasta.sh  # FASTA cleanup utility
+    │   │   ├── storage_optimization.sh    # Storage optimization
+    │   │   ├── test_alignment_mode.sh     # Alignment mode testing
+    │   │   ├── test_gdrive_integration.sh # Google Drive integration testing
+    │   │   ├── gdrive_config_example.sh   # Google Drive config example
+    │   │   └── drive_upload_user_device_oauth.py # OAuth helper
     │   └── deploy-scripts/            # Build utilities
     │       └── build-and-push.sh      # ECR deployment
     │
@@ -165,7 +172,7 @@ data/srr_list.txt → scripts/seqGet.sh → results/
 
 ### **AWS Deployment**
 ```
-deployment/scripts/setup_aws_environment.sh → 
+deployment/scripts/utilities/setup_aws_environment.sh → 
 deployment/scripts/seqGet_aws.sh → 
 AWS S3/EFS results
 ```

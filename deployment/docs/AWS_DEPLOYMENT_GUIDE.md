@@ -116,7 +116,7 @@ Launch an EC2 instance and run:
 
 ```bash
 # Download and run the setup script
-curl -fsSL https://raw.githubusercontent.com/your-repo/setup_aws_environment.sh | bash
+curl -fsSL https://raw.githubusercontent.com/your-repo/deployment/scripts/utilities/setup_aws_environment.sh | bash
 ```
 
 ### Option 2: Step-by-Step Quick Setup
@@ -149,7 +149,7 @@ curl -fsSL https://raw.githubusercontent.com/your-repo/setup_aws_environment.sh 
 3. **Run Setup Script**:
    ```bash
    # Download setup script
-   wget https://raw.githubusercontent.com/your-repo/setup_aws_environment.sh
+   wget https://raw.githubusercontent.com/your-repo/deployment/scripts/utilities/setup_aws_environment.sh
    chmod +x setup_aws_environment.sh
    
    # Run setup (takes 5-10 minutes)

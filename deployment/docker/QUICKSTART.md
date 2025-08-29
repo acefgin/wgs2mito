@@ -72,7 +72,7 @@ docker-compose logs mito-pipeline
 
 # Test components
 docker-compose run mito-pipeline samtools --version
-docker-compose run mito-pipeline /pipeline/scripts/test_gdrive_integration.sh
+docker-compose run mito-pipeline /pipeline/scripts/utilities/test_gdrive_integration.sh
 ```
 
 ## 🎯 Expected Output
