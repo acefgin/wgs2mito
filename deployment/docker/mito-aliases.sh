@@ -14,7 +14,7 @@ alias mito-run='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -31,7 +31,7 @@ alias mito-run-file='function _mito_run_file() {
         -e ALIGNMENT_MODE=adaptive \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -48,7 +48,7 @@ alias mito-interactive='docker run -it --rm \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws interactive'
@@ -62,9 +62,9 @@ alias mito-run-fast='docker run -d \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
     -e ALIGNMENT_MODE=adaptive \
-    -e FAST_PATH_ONLY=1 \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=20 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
@@ -127,7 +127,7 @@ alias mito-run-high='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=50 \
     -e MAX_RETRIES=5 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -143,7 +143,7 @@ alias mito-run-conservative='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=20 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -159,7 +159,7 @@ alias mito-run-debug='docker run -it --rm \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=10 \
     -e MAX_RETRIES=1 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -177,7 +177,7 @@ alias mito-run-mus='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -194,7 +194,7 @@ alias mito-run-cas='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -211,7 +211,7 @@ alias mito-run-dom='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -230,7 +230,7 @@ alias mito-run-mus-file='function _mito_run_mus_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -249,7 +249,7 @@ alias mito-run-cas-file='function _mito_run_cas_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -268,7 +268,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 

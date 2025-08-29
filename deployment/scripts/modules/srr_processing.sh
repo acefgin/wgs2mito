@@ -303,6 +303,14 @@ process_nonaligned_srr() {
 ###========================
 
 # Main per-SRR processing function following the robust reference pattern
+# IMPROVEMENTS (for large files like 50GB WGS):
+# - Proper header detection to match actual SRA reference names
+# - Removed timeout constraints for large file processing
+# - Convert SAM to BAM before sorting for efficiency
+# - Use threading and memory limits (2G) for sorting operations
+# - Optional quality filtering (MAPQ >= 1) for mtDNA work
+# - Better error handling without suppressing stderr during validation
+# - Proper cleanup of temporary files and directories
 process_one_srr() {
     local SRR="$1"
   local THREADS="${2:-$THREADS_PER_JOB}"
@@ -388,10 +396,15 @@ process_one_srr() {
         echo "[${SRR}] DEBUG: Using cached source: $sra_source"
       fi
       
-      echo "[${SRR}] DEBUG: Running sam-dump command with 300s timeout"
-      if timeout 300 sam-dump --primary --header --aligned-region "$R" "$sra_source" 2>/dev/null | \
-         samtools sort -n -o "$JOBDIR/mt.name.bam" 2>/dev/null; then
-        echo "[${SRR}] DEBUG: sam-dump completed, checking read count"
+      echo "[${SRR}] DEBUG: Running sam-dump command (no timeout for large files)"
+      # Remove timeout for large files (50GB+) and improve error handling
+      # Convert SAM to BAM before sorting for efficiency, use threading and memory limits
+      local sam_cmd="sam-dump --primary --header --aligned-region \"$R\" \"$sra_source\""
+      local sort_cmd="samtools view -b - | samtools sort -@ \"$THREADS\" -n -m 2G -T \"$JOBDIR/tmp.sort.${R}\" -o \"$JOBDIR/mt.name.bam\""
+      
+      echo "[${SRR}] DEBUG: Executing: $sam_cmd | $sort_cmd"
+      if eval "$sam_cmd" 2>&1 | eval "$sort_cmd" 2>&1; then
+        echo "[${SRR}] DEBUG: sam-dump and sorting completed, checking read count"
         
         # Check if we actually got reads
         local read_count
@@ -405,9 +418,13 @@ process_one_srr() {
           break
         else
           echo "[${SRR}] DEBUG: Region $R produced no reads, continuing"
+          # Clean up empty BAM file
+          rm -f "$JOBDIR/mt.name.bam"
         fi
       else
-        echo "[${SRR}] DEBUG: sam-dump failed or timed out for region $R"
+        echo "[${SRR}] DEBUG: sam-dump failed for region $R (this may be normal if region doesn't exist)"
+        # Clean up any partial files
+        rm -f "$JOBDIR/mt.name.bam"
       fi
     done
   else
@@ -450,15 +467,39 @@ process_one_srr() {
   if [[ -n "$MT_HIT" ]]; then
     echo "[${SRR}] Fast-path success → converting to FASTQ for realignment"
     echo "[${SRR}] DEBUG: Converting BAM to FASTQ files"
-    # 1a) export mt reads to FASTQ
+    
+    # Optional quality filtering for mtDNA work (keep reasonably mapped reads)
+    local filtered_bam="$JOBDIR/mt.name.bam"
+    if [[ "${QUALITY_FILTER:-1}" == "1" ]]; then
+      echo "[${SRR}] DEBUG: Applying quality filter (MAPQ >= 1)"
+      local temp_filtered="$JOBDIR/mt.filtered.bam"
+      if samtools view -b -q 1 "$JOBDIR/mt.name.bam" > "$temp_filtered" 2>/dev/null; then
+        local filtered_count
+        filtered_count=$(samtools view -c "$temp_filtered" 2>/dev/null || echo "0")
+        if [[ "$filtered_count" -gt 0 ]]; then
+          filtered_bam="$temp_filtered"
+          echo "[${SRR}] DEBUG: Quality filtering kept $filtered_count reads"
+        else
+          echo "[${SRR}] DEBUG: Quality filtering removed all reads, using original BAM"
+          rm -f "$temp_filtered"
+        fi
+      else
+        echo "[${SRR}] DEBUG: Quality filtering failed, using original BAM"
+      fi
+    fi
+    
+    # Export mt reads to FASTQ with proper read name preservation
     if ! samtools fastq -1 "$JOBDIR/R1.fq" -2 "$JOBDIR/R2.fq" -s "$JOBDIR/S.fq" \
-      -0 /dev/null -n "$JOBDIR/mt.name.bam"; then
+      -0 /dev/null -N "$filtered_bam"; then
       echo "[${SRR}] Warning: Failed to extract FASTQ from fast-path BAM"
       echo "[${SRR}] DEBUG: samtools fastq failed, clearing MT_HIT"
       MT_HIT=""  # Clear hit to trigger fallback
     else
       echo "[${SRR}] DEBUG: FASTQ extraction successful"
       ls -la "$JOBDIR"/*.fq 2>/dev/null || echo "[${SRR}] DEBUG: No FASTQ files found"
+      
+      # Clean up temporary filtered BAM if used
+      [[ "$filtered_bam" != "$JOBDIR/mt.name.bam" ]] && rm -f "$filtered_bam"
     fi
   fi
 
@@ -531,35 +572,50 @@ process_one_srr() {
     }
   fi
   
-  if [[ -s "$JOBDIR/R1.fq" && -s "$JOBDIR/R2.fq" ]]; then
+    if [[ -s "$JOBDIR/R1.fq" && -s "$JOBDIR/R2.fq" ]]; then
     echo "[${SRR}] DEBUG: Paired-end alignment with R1.fq and R2.fq"
-    echo "[${SRR}] DEBUG: Running minimap2 + samtools sort pipeline"
+    echo "[${SRR}] DEBUG: Running minimap2 + samtools sort pipeline with memory limits"
+    
+    # Create temp directory for sorting
+    local sort_tmpdir="$JOBDIR/sort_tmp"
+    mkdir -p "$sort_tmpdir"
+    
     # Paired-end alignment with error capture and more permissive parameters for cross-reference alignment
     echo "[${SRR}] DEBUG: Running minimap2 with permissive parameters for potential cross-reference alignment"
-    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" -k 15 -w 10 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>/dev/null | \
-         samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" -k 15 -w 10 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>&1 | \
+       samtools sort -@ "$THREADS" -m 2G -T "$sort_tmpdir/sort" -o "$BAM" 2>&1; then
       echo "[${SRR}] Paired-end alignment failed with permissive parameters"
       echo "[${SRR}] DEBUG: Trying alternative alignment strategy with even more relaxed parameters"
       
       # Try with very permissive parameters for cross-reference alignment
-      if ! minimap2 -t "$THREADS" -ax sr --secondary=no -k 12 -w 8 -A 1 -B 2 -O 2 -E 1 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>/dev/null | \
-           samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+      if ! minimap2 -t "$THREADS" -ax sr --secondary=no -k 12 -w 8 -A 1 -B 2 -O 2 -E 1 "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" "$JOBDIR/R2.fq" 2>&1 | \
+           samtools sort -@ "$THREADS" -m 2G -T "$sort_tmpdir/sort_alt" -o "$BAM" 2>&1; then
         echo "[${SRR}] Both standard and permissive alignments failed"
         echo "[${SRR}] DEBUG: Cross-reference alignment not possible"
         echo "[${SRR}] DEBUG: ERROR EXIT - alignment failure"
+        rm -rf "$sort_tmpdir"
         return 1
       else
         echo "[${SRR}] DEBUG: Alternative alignment strategy succeeded"
       fi
     fi
     echo "[${SRR}] DEBUG: Paired-end alignment completed successfully"
+    rm -rf "$sort_tmpdir"
   elif [[ -s "$JOBDIR/R1.fq" ]]; then
-    # Single-end alignment
-    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" 2>/dev/null | \
-         samtools sort -@ "$THREADS" -o "$BAM" 2>/dev/null; then
+    echo "[${SRR}] DEBUG: Single-end alignment with R1.fq"
+    # Create temp directory for sorting
+    local sort_tmpdir="$JOBDIR/sort_tmp"
+    mkdir -p "$sort_tmpdir"
+    
+    # Single-end alignment with memory limits and error capture
+    if ! minimap2 -t "$THREADS" -ax sr --secondary=no --MD -R "$RG" "${adjusted_ref}.mmi" "$JOBDIR/R1.fq" 2>&1 | \
+       samtools sort -@ "$THREADS" -m 2G -T "$sort_tmpdir/sort" -o "$BAM" 2>&1; then
       echo "[${SRR}] Single-end alignment failed"
+      rm -rf "$sort_tmpdir"
       return 1
     fi
+    echo "[${SRR}] DEBUG: Single-end alignment completed successfully"
+    rm -rf "$sort_tmpdir"
   else
     echo "[${SRR}] No reads produced; skipping."
     echo "[${SRR}] DEBUG: Early exit - no reads produced at $(date)"
