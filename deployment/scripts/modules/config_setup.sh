@@ -198,6 +198,13 @@ setup_storage_directories() {
     export FASTERQ_OUTPUT_DIR="$OUTDIR/mito_fasta"
     mkdir -p "$FASTERQ_TEMP_DIR" "$FASTERQ_OUTPUT_DIR"
     
+    # Set SRA toolkit temporary directory environment variables to prevent
+    # fasterq-dump from creating temp directories in unintended locations
+    export VDB_CONFIG="$TMPDIR"
+    export VDB_TEMPDIR="$FASTERQ_TEMP_DIR"
+    export NCBI_VDB_CACHE_SIZE="2g"
+    export NCBI_VDB_TMPDIR="$FASTERQ_TEMP_DIR"
+    
     # Set log paths now that OUTDIR is configured
     export ERROR_LOG="$OUTDIR/processing_errors.log"
     export SUCCESS_LOG="$OUTDIR/processing_success.log"

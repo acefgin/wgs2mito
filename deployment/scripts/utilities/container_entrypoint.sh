@@ -84,7 +84,16 @@ init_container() {
     # Configure fasterq-dump specific temp directory
     export FASTERQ_TEMP_DIR="$TMPDIR/fasterq"
     mkdir -p "$FASTERQ_TEMP_DIR"
+    
+    # Set SRA toolkit temporary directory environment variables to prevent
+    # fasterq-dump from creating temp directories in /pipeline/
+    export VDB_CONFIG="$TMPDIR"
+    export VDB_TEMPDIR="$FASTERQ_TEMP_DIR"
+    export NCBI_VDB_CACHE_SIZE="2g"
+    export NCBI_VDB_TMPDIR="$FASTERQ_TEMP_DIR"
+    
     echo "fasterq-dump temp directory: $FASTERQ_TEMP_DIR"
+    echo "VDB temporary directory: $VDB_TEMPDIR"
     
     # Configure resource allocation based on container limits
     configure_resources

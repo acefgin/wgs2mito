@@ -170,6 +170,7 @@ export_parallel_environment() {
     # SRA environment variables
     export SRA_CACHEDIR NCBI_HOME VDB_ROOT NCBI_SETTINGS SRA_CACHE_DIR
     export SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY
+    export VDB_CONFIG VDB_TEMPDIR NCBI_VDB_CACHE_SIZE NCBI_VDB_TMPDIR
 }
 
 export_parallel_environment

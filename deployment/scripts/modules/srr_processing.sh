@@ -517,7 +517,7 @@ process_one_srr() {
     fi
     echo "[${SRR}] DEBUG: fasterq-dump source: $sra_source"
     echo "[${SRR}] DEBUG: Running fasterq-dump with $THREADS threads"
-    if ! retry "$MAX_RETRIES" fasterq-dump --split-files --threads "$THREADS" -O "$JOBDIR" "$sra_source"; then
+    if ! retry "$MAX_RETRIES" fasterq-dump --split-files --threads "$THREADS" -t "$FASTERQ_TEMP_DIR" -O "$JOBDIR" "$sra_source"; then
       echo "[${SRR}] Failed to extract FASTQ after $MAX_RETRIES attempts"
       echo "[${SRR}] DEBUG: fasterq-dump failed at $(date)"
       echo "[${SRR}] DEBUG: ERROR EXIT - fasterq-dump failure"
