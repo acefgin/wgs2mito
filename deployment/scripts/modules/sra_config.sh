@@ -94,11 +94,37 @@ check_sra_alignments() {
         return 1
     fi
     
+    # Docker environment detection and workaround
+    if [[ -n "${KUBERNETES_SERVICE_HOST:-}" ]] || [[ -f "/.dockerenv" ]] || [[ "${container:-}" == "docker" ]]; then
+        echo "  ${BLUE}${INFO_SYMBOL}${NC} Container environment detected"
+        if [[ "${SKIP_ALIGNMENT_CHECK:-false}" == "true" ]]; then
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Skipping alignment check (SKIP_ALIGNMENT_CHECK=true)"
+            echo "  ${BLUE}${INFO_SYMBOL}${NC} Will attempt sam-dump during processing with fallback to fasterq-dump"
+            return 0  # Assume alignments available, let processing handle fallback
+        fi
+    fi
+    
     # Header extraction test (may take 2-3 minutes per SRR)
     echo "  Testing sam-dump header extraction (4 minute timeout)..."
     echo "  ${BLUE}${PROGRESS_SYMBOL}${NC} Please wait while verifying alignment data..."
     
     # Header check with realistic timeout for network access
+    # Debug: Check if sam-dump is accessible
+    if ! command -v sam-dump >/dev/null 2>&1; then
+        echo "  ${RED}${ERROR_SYMBOL}${NC} sam-dump command not found in PATH during execution"
+        echo "  ✗ No alignment data → will require fasterq-dump approach"
+        return 1
+    fi
+    
+    # Docker-specific: Test basic connectivity to NCBI first
+    if command -v curl >/dev/null 2>&1; then
+        if ! curl -s --connect-timeout 5 https://www.ncbi.nlm.nih.gov >/dev/null 2>&1; then
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} No internet connectivity to NCBI servers"
+            echo "  ✗ No alignment data → will require fasterq-dump approach"
+            return 1
+        fi
+    fi
+    
     local header_output=""
     if header_output=$(timeout 240 sam-dump -r "$srr" 2>/dev/null | head -50); then
         # Check if we got any @SQ headers (alignment data)
@@ -118,6 +144,28 @@ check_sra_alignments() {
             echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction timed out after 4 minutes"
         else
             echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction failed (exit code: $exit_code)"
+            # Debug: Test sam-dump directly without redirection
+            echo "  ${BLUE}${INFO_SYMBOL}${NC} Testing sam-dump directly..."
+            if sam-dump -r "$srr" >/dev/null 2>&1; then
+                echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump works directly but failed in pipeline"
+            else
+                local direct_exit=$?
+                echo "  ${RED}${ERROR_SYMBOL}${NC} sam-dump also fails directly (exit code: $direct_exit)"
+                
+                # Docker-specific: Try alternative SRA access methods
+                echo "  ${BLUE}${INFO_SYMBOL}${NC} Trying alternative SRA configuration..."
+                if NCBI_SETTINGS="" VDB_CONFIG="" sam-dump -r "$srr" >/dev/null 2>&1; then
+                    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump works with cleared configuration"
+                    # Retry with cleared config
+                    if header_output=$(NCBI_SETTINGS="" VDB_CONFIG="" timeout 240 sam-dump -r "$srr" 2>/dev/null | head -50); then
+                        if echo "$header_output" | grep -q "^@SQ"; then
+                            local sq_count=$(echo "$header_output" | grep -c "^@SQ" || echo "0")
+                            echo "  ✓ Has alignment data ($sq_count reference sequences) → will use sam-dump approach"
+                            return 0
+                        fi
+                    fi
+                fi
+            fi
         fi
     fi
     

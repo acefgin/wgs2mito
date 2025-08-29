@@ -14,6 +14,9 @@ services:
       - PARALLEL_JOBS=4
       - THREADS_PER_JOB=2
       
+      # SRA configuration (Docker-specific)
+      - SKIP_ALIGNMENT_CHECK=${SKIP_ALIGNMENT_CHECK:-false}
+      
       # Google Drive configuration
       - ENABLE_GOOGLE_DRIVE=true
       - AUTO_UPLOAD_GDRIVE=false
