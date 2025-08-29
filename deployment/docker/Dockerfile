@@ -102,11 +102,14 @@ COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/container_entrypoint.sh /
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/monitor_container.sh /pipeline/scripts/
 COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/utilities/benchmark_container.sh /pipeline/scripts/
 
+# Copy modules directory
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/modules/ /pipeline/scripts/modules/
+
 # Copy reference genome file
 COPY --chown=$MAMBA_USER:$MAMBA_USER reference/reference_mt.fasta /pipeline/reference/
 
 # Make scripts executable
-RUN chmod +x /pipeline/scripts/*.sh
+RUN chmod +x /pipeline/scripts/*.sh /pipeline/scripts/modules/*.sh
 
 # Set up container-specific optimizations
 RUN echo '#!/bin/bash' > /pipeline/scripts/container_init.sh && \
