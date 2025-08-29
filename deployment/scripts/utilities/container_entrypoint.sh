@@ -156,19 +156,25 @@ configure_aws() {
 configure_sra_tools() {
     echo -e "  ${CYAN}SRA Tools Configuration:${NC}"
     
-    # Configure for container environment
-    export SRA_DISABLE_CACHE=1
-    export NCBI_SETTINGS=""
+    # Configure for container environment to use mounted volume
     export VDB_CONFIG_NO_USER_SETTINGS=1
+    export NCBI_SETTINGS=""
     
-    # Set cache to configured temporary directory
+    # Set SRA cache to mounted volume instead of temp directory to persist data outside container
+    local sra_cache_dir="/pipeline/results/sra_cache"
+    mkdir -p "$sra_cache_dir"
+    export SRA_CACHE="$sra_cache_dir"
+    
+    # Configure vdb-config to use mounted volume for cache
     if command -v vdb-config >/dev/null 2>&1; then
-        vdb-config --set /repository/user/main/public/root="$TMPDIR/sra-cache" >/dev/null 2>&1 || true
-        vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
-        echo -e "    ${GREEN}✓ SRA tools configured for container${NC}"
+        vdb-config --set /repository/user/main/public/root="$sra_cache_dir" >/dev/null 2>&1 || true
+        vdb-config --set /repository/user/main/public/cache-enabled="true" >/dev/null 2>&1 || true
+        echo -e "    ${GREEN}✓ SRA cache configured to use mounted volume: $sra_cache_dir${NC}"
     else
         echo -e "    ${YELLOW}⚠ vdb-config not available${NC}"
     fi
+    
+    echo -e "    ${CYAN}SRA cache directory: $sra_cache_dir${NC}"
 }
 
 # Process SRR list

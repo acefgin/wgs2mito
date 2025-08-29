@@ -5,6 +5,16 @@
 # Configure SRA tools to use mounted volume for caching (optimized approach)
 setup_sra_configuration() {
     print_section "SRA CONFIGURATION"
+    
+    # Check if running in container with disabled SRA config
+    if [[ -n "${VDB_CONFIG_NO_USER_SETTINGS:-}" ]] || [[ -n "${SRA_DISABLE_CACHE:-}" ]]; then
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Container environment detected - using container SRA configuration..."
+        echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} SRA cache configuration managed by container entrypoint"
+        echo -e "  ${CYAN}Cache directory:${NC} ${SRA_CACHE:-$TMPDIR/sra-cache}"
+        echo -e "  ${CYAN}fasterq-dump temp:${NC} ${FASTERQ_TEMP_DIR}"
+        return 0
+    fi
+    
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Configuring SRA tools to use mounted volume for efficient caching..."
 
     # Create SRA settings file on mounted volume for proper cache management

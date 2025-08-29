@@ -67,8 +67,8 @@ setup_configuration() {
     load_mm10_mapping
     
     # Main configuration - modify these variables as needed
-    # Use /mnt/data/results as base directory for all outputs
-    export OUTDIR="${OUTDIR:-/mnt/data/results}"
+    # OUTDIR will be set later in setup_storage_directories() based on environment detection
+    export OUTDIR="${OUTDIR:-}"
     export REF="${REF:-/pipeline/reference/reference_mt.fasta}"
     export ERROR_LOG="$OUTDIR/processing_errors.log"
     export SUCCESS_LOG="$OUTDIR/processing_success.log"
@@ -127,13 +127,26 @@ setup_configuration() {
 }
 
 setup_storage_directories() {
-    # Enhanced storage configuration - use /mnt/data/results as base directory
-    if [[ -d "/mnt/data" ]]; then
+    # Enhanced storage configuration - use /mnt/data/results as base directory (host) or /pipeline/results (container)
+    if [[ -d "/pipeline/results" ]]; then
+        # Container environment - use container paths
+        export MOUNT="/pipeline/results"
+        export OUTDIR="/pipeline/results"
+        export TMPDIR="/pipeline/results/temp"
+        export TMP="/pipeline/results/temp"
+        export TEMP="/pipeline/results/temp"
+        export SRA_CACHE="${SRA_CACHE:-/pipeline/results/sra_cache}"
+        mkdir -p "$OUTDIR" "$TMPDIR" "$SRA_CACHE"
+        echo "Using pipeline results for all outputs: $OUTDIR"
+        echo "Using pipeline results for temporary files: $TMPDIR"
+        echo "Using pipeline results for SRA cache: $SRA_CACHE"
+    elif [[ -d "/mnt/data" ]]; then
+        # Host environment - use host paths
         export MOUNT="/mnt/data/results"
+        export OUTDIR="/mnt/data/results"
         export TMPDIR="/mnt/data/results/temp"
         export TMP="/mnt/data/results/temp"
         export TEMP="/mnt/data/results/temp"
-        # Ensure SRA cache uses the same base directory
         export SRA_CACHE="${SRA_CACHE:-/mnt/data/results/sra_cache}"
         # Create all required directories
         mkdir -p "$OUTDIR" "$TMPDIR" "$SRA_CACHE"
@@ -142,30 +155,26 @@ setup_storage_directories() {
         echo "Using /mnt/data/results for SRA cache: $SRA_CACHE"
     elif [[ -d "/mnt/data1" ]]; then
         export MOUNT="/mnt/data1"
+        export OUTDIR="/mnt/data1"
         export TMPDIR="/mnt/data1/tmp"
         export TMP="/mnt/data1/tmp"
         export TEMP="/mnt/data1/tmp"
         export SRA_CACHE="${SRA_CACHE:-/mnt/data1/sra_cache}"
-        mkdir -p "$TMPDIR" "$SRA_CACHE"
+        mkdir -p "$OUTDIR" "$TMPDIR" "$SRA_CACHE"
+        echo "Using large storage for all outputs: $OUTDIR"
         echo "Using large storage for temporary files: $TMPDIR"
         echo "Using large storage for SRA cache: $SRA_CACHE"
-    elif [[ -d "/pipeline/results" ]]; then
-        export MOUNT="/pipeline/results"
-        export TMPDIR="/pipeline/results/temp"
-        export TMP="/pipeline/results/temp"
-        export TEMP="/pipeline/results/temp"
-        export SRA_CACHE="${SRA_CACHE:-/pipeline/results/sra_cache}"
-        mkdir -p "$TMPDIR" "$SRA_CACHE"
-        echo "Using pipeline results for temporary files: $TMPDIR"
-        echo "Using pipeline results for SRA cache: $SRA_CACHE"
+
     else
         export MOUNT="/tmp"
+        export OUTDIR="/tmp"
         export TMPDIR="/tmp"
         export TMP="/tmp"
         export TEMP="/tmp"
         export SRA_CACHE="${SRA_CACHE:-/tmp/sra_cache}"
-        mkdir -p "$SRA_CACHE"
-        echo "Warning: Using default /tmp for temporary files"
+        mkdir -p "$OUTDIR" "$SRA_CACHE"
+        echo "Warning: Using default /tmp for all outputs: $OUTDIR"
+        echo "Warning: Using default /tmp for temporary files: $TMPDIR"
         echo "Warning: Using default /tmp for SRA cache: $SRA_CACHE"
     fi
 
