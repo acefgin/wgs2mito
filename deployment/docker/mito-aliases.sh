@@ -58,6 +58,26 @@ alias mito-results='ls -la /mnt/data/results/'
 # Show FASTA files
 alias mito-fasta='ls -la /mnt/data/results/mito_fasta/'
 
+# Clean up results directory
+alias mito-clean='function _mito_clean() {
+    echo "WARNING: This will delete ALL files in /mnt/data/results/"
+    echo "Are you sure? (y/N):"
+    read -r response
+    if [[ "$response" =~ ^[Yy]$ ]]; then
+        echo "Cleaning up /mnt/data/results/..."
+        rm -rf /mnt/data/results/*
+        echo "Results directory cleaned!"
+    else
+        echo "Cleanup cancelled."
+    fi
+}; _mito_clean'
+
+# Force clean without confirmation (use with caution!)
+alias mito-clean-force='rm -rf /mnt/data/results/* && echo "Results directory force cleaned!"'
+
+# Clean only old results (older than 7 days)
+alias mito-clean-old='find /mnt/data/results -type f -mtime +7 -delete && echo "Old results (>7 days) cleaned!"'
+
 echo "Mito Pipeline aliases loaded! Available commands:"
 echo ""
 echo "  mito-run           - Run with your default settings (PARALLEL_JOBS=8, THREADS_PER_JOB=1)"
@@ -69,5 +89,8 @@ echo "  mito-status        - Show running containers"
 echo "  mito-stop          - Stop all mito containers"
 echo "  mito-results       - List results directory"
 echo "  mito-fasta         - List FASTA output files"
+echo "  mito-clean         - Clean results directory (with confirmation)"
+echo "  mito-clean-force   - Force clean results directory (no confirmation)"
+echo "  mito-clean-old     - Clean old results (>7 days)"
 echo ""
 echo "Your default command is now just: mito-run"
