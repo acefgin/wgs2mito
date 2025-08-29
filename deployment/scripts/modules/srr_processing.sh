@@ -12,7 +12,7 @@
 # - process_aligned_srr() / process_nonaligned_srr(): Main processing functions
 # - process_bam_to_consensus(): Common post-processing
 
-# Function to auto-detect mitochondrial contigs from SAM header
+# Function to auto-detect mitochondrial contigs from cached SAM header
 # Returns list of candidate mitochondrial contig names with read counts
 detect_mito_contigs() {
     local srr="$1"
@@ -22,44 +22,51 @@ detect_mito_contigs() {
         echo "  Auto-detecting mitochondrial contigs in $srr..."
     fi
     
-    # Check if sam-dump is available
-    local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
-    if [[ "$sam_dump_available" != "true" ]]; then
-        if [[ "$verbose" == "true" ]]; then
-            echo "  sam-dump not available for contig detection"
-        fi
-        return 1
-    fi
-    
-    
-    # Construct S3 path for AWS Open Data Registry access
-    SRR_PREFIX="${srr:0:6}"
-    S3_PATH="s3://sra-pub-run-odp/sra/$SRR_PREFIX/$srr"
-    
-    # Try S3 path first for header extraction
-    local header_source="$S3_PATH"
+    # Check if cached header is available from check_sra_alignments
+    local cache_var="HEADER_CACHE_${srr//-/_}"
+    local header_cache="${!cache_var}"
     local candidates
     
-    # Get candidate mito contigs from header by name or by length window (14k-20k bp)
-    # Use -r option with reduced timeout and fewer lines for efficiency
-    candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
-        {
-            sn=""; ln="";
-            for(i=1;i<=NF;i++){
-                if($i ~ /^SN:/) sn=substr($i,4);
-                if($i ~ /^LN:/) ln=substr($i,4);
-            }
-            if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|mito|mitochond|mtdna|^nc_012920|^refseq_mt)/ || (ln >= 14000 && ln <= 20000)) {
-                print sn
-            }
-        }' | sort -u)
-    
-    # Fallback to direct SRR access if S3 fails
-    if [[ -z "$candidates" ]]; then
+    if [[ -n "$header_cache" && -f "$header_cache" ]]; then
         if [[ "$verbose" == "true" ]]; then
-            echo "  Fallback to direct SRR access for header..."
+            echo "  Using cached header from alignment check..."
         fi
-        header_source="$srr"
+        
+        # Get candidate mito contigs from cached header by name or by length window (14k-20k bp)
+        candidates=$(grep '^@SQ' "$header_cache" | awk '
+            {
+                sn=""; ln="";
+                for(i=1;i<=NF;i++){
+                    if($i ~ /^SN:/) sn=substr($i,4);
+                    if($i ~ /^LN:/) ln=substr($i,4);
+                }
+                if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|mito|mitochond|mtdna|^nc_012920|^refseq_mt)/ || (ln >= 14000 && ln <= 20000)) {
+                    print sn
+                }
+            }' | sort -u)
+    else
+        # Fallback: Check if sam-dump is available for direct header extraction
+        local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
+        if [[ "$sam_dump_available" != "true" ]]; then
+            if [[ "$verbose" == "true" ]]; then
+                echo "  No cached header and sam-dump not available for contig detection"
+            fi
+            return 1
+        fi
+        
+        if [[ "$verbose" == "true" ]]; then
+            echo "  No cached header available, performing direct header extraction..."
+        fi
+        
+        # Construct S3 path for AWS Open Data Registry access
+        SRR_PREFIX="${srr:0:6}"
+        S3_PATH="s3://sra-pub-run-odp/sra/$SRR_PREFIX/$srr"
+        
+        # Try S3 path first for header extraction
+        local header_source="$S3_PATH"
+        
+        # Get candidate mito contigs from header by name or by length window (14k-20k bp)
+        # Use -r option with reduced timeout and fewer lines for efficiency
         candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
             {
                 sn=""; ln="";
@@ -71,6 +78,25 @@ detect_mito_contigs() {
                     print sn
                 }
             }' | sort -u)
+        
+        # Fallback to direct SRR access if S3 fails
+        if [[ -z "$candidates" ]]; then
+            if [[ "$verbose" == "true" ]]; then
+                echo "  Fallback to direct SRR access for header..."
+            fi
+            header_source="$srr"
+            candidates=$(timeout 150 sam-dump -r "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
+                {
+                    sn=""; ln="";
+                    for(i=1;i<=NF;i++){
+                        if($i ~ /^SN:/) sn=substr($i,4);
+                        if($i ~ /^LN:/) ln=substr($i,4);
+                    }
+                    if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|mito|mitochond|mtdna|^nc_012920|^refseq_mt)/ || (ln >= 14000 && ln <= 20000)) {
+                        print sn
+                    }
+                }' | sort -u)
+        fi
     fi
     
     if [[ -z "$candidates" ]]; then

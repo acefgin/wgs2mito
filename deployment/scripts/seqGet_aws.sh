@@ -126,6 +126,7 @@ export_module_functions() {
     # From sra_config.sh
     export -f check_sra_alignments
     export -f cleanup_failed_srr
+    export -f cleanup_header_cache
     
     # From tools_check.sh
     export -f safe_execute

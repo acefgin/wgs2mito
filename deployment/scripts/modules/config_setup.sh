@@ -210,6 +210,10 @@ initialize_configuration() {
     setup_storage_directories
 }
 
+# Initialize colors immediately when this module is loaded
+# This ensures color variables are available for all subsequent modules
+setup_colors
+
 # Export functions for use in other modules
 export -f setup_configuration
 export -f setup_storage_directories
