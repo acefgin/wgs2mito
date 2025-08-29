@@ -116,36 +116,87 @@ extract_mito_adaptive_streaming() {
     local job_index="${2:-}"  # Optional job index for parallel processing
     local subspecies_ref=$(select_subspecies_reference "$srr")
     
-    echo "  Using adaptive streaming: trying sam-dump + realignment first..."
+    echo "  ${BLUE}${GEAR_SYMBOL}${NC} ADAPTIVE PIPELINE: Trying sam-dump --aligned-region extraction + subspecies realignment first..."
     
-    # Try sam-dump first (fastest if alignments exist)
+    # Check if subspecies reference exists
+    if [[ ! -f "$subspecies_ref" ]]; then
+        echo "  Warning: Subspecies reference not found: $subspecies_ref"
+        echo "  Falling back to default reference: $REF"
+        subspecies_ref="$REF"
+    fi
+    
+    # Check required tools first
+    local minimap2_available="${TOOL_minimap2_AVAILABLE:-false}"
+    if [[ "$minimap2_available" != "true" ]]; then
+        log_error "$srr" "minimap2 missing" "minimap2 command not found for realignment"
+        return 1
+    fi
+    
+    # Try sam-dump first (fastest if alignments exist and can be extracted)
     if check_sra_alignments "$srr"; then
-        echo "  Attempting to extract existing alignments and realign to subspecies reference..."
+        echo "  ${CYAN}${INFO_SYMBOL}${NC} Step 1: Extracting existing alignments with sam-dump --aligned-region"
+        echo "  ${CYAN}${INFO_SYMBOL}${NC} Step 2: Realigning to subspecies-specific reference: $(basename "$subspecies_ref")"
         
-        # Extract existing alignments and realign to subspecies reference
+        # Get target mitochondrial region name for the subspecies reference
         local mt_region=$(get_mt_region_name "$subspecies_ref")
-        echo "  Target mitochondrial region: $mt_region"
+        echo "  Target mitochondrial region in subspecies reference: $mt_region"
         
+        # Try both common mitochondrial region names in source data
         for region in "chrM" "MT"; do
-            echo "  Trying sam-dump for region: $region"
+            echo "  Attempting sam-dump --aligned-region $region extraction..."
             
+            # Remove any existing incomplete output file
+            rm -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
+            
+            # Pipeline: sam-dump --aligned-region -> fastq -> minimap2 realignment -> filter MT region
+            # Use background process for progress monitoring if available
             if (sam-dump --aligned-region "$region" "$srr" 2>/dev/null | \
                 samtools fastq - 2>/dev/null | \
                 minimap2 -ax sr -t "$THREADS" "$subspecies_ref" - 2>/dev/null | \
                 samtools view -b -h -F 4 - | \
-                samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null; then
+                samtools view -b -h - "$mt_region" > "$OUTDIR/bam/${srr}_mito.unsorted.bam") 2>/dev/null &
+            then
+                local pipeline_pid=$!
                 
-                local read_count
-                if read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && [[ "$read_count" -gt 0 ]]; then
-                    echo "  Successfully extracted $read_count reads via sam-dump + realignment ($region)"
-                    return 0
+                # Monitor the pipeline if monitor_progress function is available
+                if declare -f monitor_progress >/dev/null 2>&1; then
+                    if monitor_progress "$OUTDIR/bam/${srr}_mito.unsorted.bam" "$pipeline_pid" "sam-dump + realignment ($region)" "$job_index"; then
+                        # Pipeline completed successfully
+                        wait "$pipeline_pid" 2>/dev/null || true
+                    else
+                        # Pipeline failed or was interrupted
+                        kill "$pipeline_pid" 2>/dev/null || true
+                        wait "$pipeline_pid" 2>/dev/null || true
+                        continue
+                    fi
+                else
+                    # No progress monitoring available, just wait
+                    wait "$pipeline_pid"
                 fi
+                
+                # Verify we got reads
+                local read_count
+                if [[ -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" ]] && \
+                   read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null) && \
+                   [[ "$read_count" -gt 0 ]]; then
+                    echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} Successfully extracted $read_count reads via sam-dump --aligned-region $region + subspecies realignment"
+                    return 0
+                else
+                    echo "  No reads found after sam-dump --aligned-region $region + realignment"
+                    rm -f "$OUTDIR/bam/${srr}_mito.unsorted.bam" 2>/dev/null
+                fi
+            else
+                echo "  sam-dump --aligned-region $region + realignment pipeline failed to start"
             fi
         done
+        
+        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} sam-dump --aligned-region extraction + realignment unsuccessful for both chrM and MT regions"
+    else
+        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} No SRA alignments detected, skipping sam-dump --aligned-region approach"
     fi
     
     # Fallback to streaming alignment
-    echo "  Falling back to direct streaming alignment..."
+    echo "  ${BLUE}${GEAR_SYMBOL}${NC} Falling back to direct streaming FASTQ + minimap2 alignment..."
     extract_mito_with_minimap2_streaming "$srr" "$job_index"
 }
 
