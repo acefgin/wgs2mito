@@ -78,6 +78,9 @@ alias mito-clean-force='rm -rf /mnt/data/results/* && echo "Results directory fo
 # Clean only old results (older than 7 days)
 alias mito-clean-old='find /mnt/data/results -type f -mtime +7 -delete && echo "Old results (>7 days) cleaned!"'
 
+# Update only scripts folder with no cache (rebuilds scripts layer only)
+alias mito-update-scripts='docker build --no-cache --target stage-1 -t mito-pipeline-aws .'
+
 echo "Mito Pipeline aliases loaded! Available commands:"
 echo ""
 echo "  mito-run           - Run with your default settings (PARALLEL_JOBS=8, THREADS_PER_JOB=1)"
@@ -92,5 +95,6 @@ echo "  mito-fasta         - List FASTA output files"
 echo "  mito-clean         - Clean results directory (with confirmation)"
 echo "  mito-clean-force   - Force clean results directory (no confirmation)"
 echo "  mito-clean-old     - Clean old results (>7 days)"
+echo "  mito-update-scripts- Update scripts folder only (no-cache rebuild)"
 echo ""
 echo "Your default command is now just: mito-run"
