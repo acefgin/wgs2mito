@@ -94,16 +94,35 @@ check_sra_alignments() {
         return 1
     fi
     
-    # Check if sam-dump header extraction works (fast test)
-    echo "  Testing sam-dump header extraction..."
-    # Test if sam-dump can access this SRR and has @SQ headers
-    if timeout 60 sam-dump -r "$srr" 2>/dev/null | head -100 | grep -q "^@SQ"; then
-        echo "  ✓ Has alignment data → will use sam-dump approach"
-        return 0
+    # Header extraction test (may take 2-3 minutes per SRR)
+    echo "  Testing sam-dump header extraction (4 minute timeout)..."
+    echo "  ${BLUE}${PROGRESS_SYMBOL}${NC} Please wait while verifying alignment data..."
+    
+    # Header check with realistic timeout for network access
+    local header_output=""
+    if header_output=$(timeout 240 sam-dump -r "$srr" 2>/dev/null | head -50); then
+        # Check if we got any @SQ headers (alignment data)
+        if echo "$header_output" | grep -q "^@SQ"; then
+            local sq_count=$(echo "$header_output" | grep -c "^@SQ" || echo "0")
+            echo "  ✓ Has alignment data ($sq_count reference sequences) → will use sam-dump approach"
+            return 0
+        fi
+        
+        # Check if we got any SAM data at all
+        if echo "$header_output" | grep -q "^@HD"; then
+            echo "  Found SAM header but no reference sequences → likely reads-only data"
+        fi
     else
-        echo "  ✗ No alignment data → will require fasterq-dump approach"
-        return 1
+        local exit_code=$?
+        if [[ $exit_code -eq 124 ]]; then
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction timed out after 4 minutes"
+        else
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction failed (exit code: $exit_code)"
+        fi
     fi
+    
+    echo "  ✗ No alignment data → will require fasterq-dump approach"
+    return 1
 }
 
 cleanup_failed_srr() {
