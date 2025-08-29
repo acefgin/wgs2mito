@@ -115,6 +115,9 @@ setup_colors() {
     # Define all color variables
     local colors=(RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC BRIGHT_RED BRIGHT_GREEN BRIGHT_YELLOW BRIGHT_BLUE BRIGHT_PURPLE BRIGHT_CYAN BG_RED BG_GREEN BG_YELLOW BG_BLUE BOLD DIM UNDERLINE BLINK REVERSE CLEAR_LINE)
     
+    # Set default if not already set
+    USE_COLORS="${USE_COLORS:-true}"
+    
     if [[ "$USE_COLORS" == "true" ]]; then
         # Set color codes
         export RED='\033[0;31m' GREEN='\033[0;32m' YELLOW='\033[1;33m' BLUE='\033[0;34m' PURPLE='\033[0;35m' CYAN='\033[0;36m' WHITE='\033[1;37m' GRAY='\033[0;90m' NC='\033[0m'
@@ -127,6 +130,7 @@ setup_colors() {
     fi
     
     # Set symbols based on unicode preference
+    USE_UNICODE="${USE_UNICODE:-true}"
     if [[ "$USE_COLORS" == "true" && "$USE_UNICODE" == "true" ]]; then
         export SUCCESS_SYMBOL='✓' ERROR_SYMBOL='✗' WARNING_SYMBOL='⚠' INFO_SYMBOL='ℹ' PROCESSING_SYMBOL='●' ARROW_SYMBOL='→' CHECK_SYMBOL='✔' CROSS_SYMBOL='✘' PROGRESS_SYMBOL='⟳' GEAR_SYMBOL='⚙'
     else
