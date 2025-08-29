@@ -139,6 +139,11 @@ print_header() {
     local width=60
     local border=$(printf "%-${width}s" "" | tr ' ' '=')
     
+    # Ensure colors are set up before using them
+    if [[ -z "${BRIGHT_CYAN:-}" ]]; then
+        setup_colors
+    fi
+    
     echo -e "\n${BRIGHT_CYAN}$border${NC}"
     echo -e "${BRIGHT_CYAN}$title${NC}"
     echo -e "${BRIGHT_CYAN}$border${NC}"
@@ -148,6 +153,11 @@ print_section() {
     local title="$1"
     local width=50
     local border=$(printf "%-${width}s" "" | tr ' ' '-')
+    
+    # Ensure colors are set up before using them
+    if [[ -z "${CYAN:-}" ]]; then
+        setup_colors
+    fi
     
     echo -e "\n${CYAN}$border${NC}"
     echo -e "${CYAN}$title${NC}"
