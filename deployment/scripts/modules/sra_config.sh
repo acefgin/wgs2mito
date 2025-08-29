@@ -100,14 +100,6 @@ check_sra_alignments() {
         fi
     fi
     
-    # Container environment optimized path: Skip problematic check in containers
-    if [[ -n "${KUBERNETES_SERVICE_HOST:-}" ]] || [[ -f "/.dockerenv" ]] || [[ "${container:-}" == "docker" ]]; then
-        echo "  ${BLUE}${INFO_SYMBOL}${NC} Container environment detected - using optimized path"
-        echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} Assuming alignments available (sam-dump verified working in containers)"
-        echo "  ${BLUE}${INFO_SYMBOL}${NC} Will attempt sam-dump during processing with automatic fallback"
-        return 0  # sam-dump works in containers, let processing handle it
-    fi
-    
     # Optional: Skip alignment check if explicitly requested  
     if [[ "${SKIP_ALIGNMENT_CHECK:-false}" == "true" ]]; then
         echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Skipping alignment check (SKIP_ALIGNMENT_CHECK=true)"
