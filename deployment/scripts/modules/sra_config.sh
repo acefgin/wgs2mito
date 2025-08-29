@@ -107,34 +107,75 @@ check_sra_alignments() {
         return 0  # Assume alignments available, let processing handle fallback
     fi
     
-    # Single sam-dump header check - cache results for later use
-    echo "  ${BLUE}${INFO_SYMBOL}${NC} Testing sam-dump header extraction (quick test)..."
-    
     # Create cache directory if it doesn't exist
     mkdir -p "${TMPDIR}/header_cache"
     local header_cache="${TMPDIR}/header_cache/${srr}_header.sam"
     
-    # Method: Single header extraction with 60-second timeout, cache for later use
-    if timeout 150 sam-dump -r "$srr" 2>/dev/null | head -100 > "$header_cache" && [[ -s "$header_cache" ]]; then
+    # Method: Single header extraction with 120-second timeout, cache for later use
+    # Use manual error handling (no strict mode)
+    
+    # Ensure we wait for the timeout command to complete fully
+    local sam_dump_exit_code=0
+    local temp_output="${header_cache}.tmp"
+    
+    echo "    Testing sam-dump header extraction (timeout: 120s)..."
+    
+    # Run sam-dump with timeout, capture exit code, and ensure completion
+    sam_dump_exit_code=1
+    
+    # Create a temporary script to run sam-dump with proper process management
+    # Force a proper network test by clearing cache and doing a substantial test
+    local temp_script="${TMPDIR}/sam_dump_${srr}.sh"
+    cat > "$temp_script" << 'EOF'
+#!/bin/bash
+set -o pipefail
+srr="$1"
+temp_output="$2"
+
+# Simple header test with timeout
+sam-dump -r "$srr" 2>/dev/null | head -50 > "$temp_output"
+exit $?
+EOF
+    chmod +x "$temp_script"
+    
+    # Run with timeout and wait for completion
+    if timeout 120 "$temp_script" "$srr" "$temp_output" </dev/null; then
+        sam_dump_exit_code=$?
+    else
+        sam_dump_exit_code=$?
+    fi
+    
+    # Clean up the temporary script
+    rm -f "$temp_script"
+    
+    # Wait for any remaining processes and file operations to complete
+    sleep 1
+    
+    # Check if we got output regardless of exit code
+    if [[ -s "$temp_output" ]]; then
+        mv "$temp_output" "$header_cache"
+        sam_dump_exit_code=0
+    else
+        rm -f "$temp_output"
+        sam_dump_exit_code=1
+    fi
+    
+    # Check results only after ensuring sam-dump has fully completed
+    if [[ $sam_dump_exit_code -eq 0 && -s "$header_cache" ]]; then
         # Check if header contains alignment indicators
         if grep -q "@SQ\|@HD" "$header_cache"; then
-            echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} SRA alignments detected for $srr (sam-dump header works)"
+            echo "    ✓ SRA alignments detected for $srr"
             # Export cache location for later use by detect_mito_contigs
             export "HEADER_CACHE_${srr//-/_}"="$header_cache"
             return 0
         else
-            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extracted but no alignment indicators found"
             rm -f "$header_cache"
         fi
     else
-        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header extraction failed or empty"
         rm -f "$header_cache"
     fi
     
-    # Conservative assumption for known working datasets (based on seqGet.sh logic)
-    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Header test inconclusive, assuming alignments available (will test during extraction)"
-    echo "  ${BLUE}${INFO_SYMBOL}${NC} SRA alignments assumed available for $srr"
-    return 0
+    return 1
 }
 
 cleanup_failed_srr() {

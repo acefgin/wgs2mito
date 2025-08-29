@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
-# Adaptive Mitochondrial Sequence Extraction Pipeline (Modular Version)
+# Robust, Resumable Mitochondrial Sequence Extraction Pipeline
 # 
-# This script intelligently chooses the best approach for extracting mitochondrial sequences:
-# 1. If SRA alignments are available: Use sam-dump --aligned-region (preserves original alignments)
-# 2. If no SRA alignments: Use streaming fasterq-dump to extract sequences as FASTA
+# This script implements a robust, resumable pipeline that fans out SRA accessions across CPU cores:
+# 1. FAST PATH: Pull mt-mapped reads via sam-dump --aligned-region (tries multiple mt contig names)
+# 2. FALLBACK: FASTQ → minimap2 realignment to subspecies mtDNA
+# 3. OPTIONAL: Dedup + call + consensus
+# 4. Runs concurrently with safe per-job temp dirs, logging, disk-space guards, and retries
 #
 # Features:
 # - AWS S3 optimization for better connectivity: https://registry.opendata.aws/ncbi-sra/
-# - Automatic fallback mechanism between approaches
-# - DEFAULT: Alignment-based mode for high accuracy mitochondrial sequence extraction
-# - FALLBACK: Alignment-free mode when aligners are unavailable
-# - Creates BAM files for pipeline compatibility (no VCF files generated)
-# - Consistent output naming: {SRR}_mito_sequences.fasta
+# - Robust retry mechanisms with exponential backoff
+# - Per-job temporary directories with automatic cleanup
+# - Disk space monitoring and guards
+# - Resumable operations with checkpoint system
+# - Environment toggles for runtime configuration
+# - Optional consensus calling and duplicate removal
 # - Comprehensive error handling and progress monitoring
 # - Streaming data processing to minimize local storage requirements
 # - Modular architecture for maintainability
 
-# Remove strict error handling for the main script - we'll handle errors manually
-set -uo pipefail
+# Manual error handling (removed strict set -euo pipefail for better control)
+# We'll handle errors manually throughout the pipeline for more robust operation
+set -o pipefail  # Keep pipeline failure detection but allow manual error handling
+
+###========================
+### USER SETTINGS (Environment Toggles)
+###========================
+# Override these via environment variables before running the script
+export THREADS_PER_JOB="${THREADS_PER_JOB:-4}"       # vCPUs per SRR
+export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do bcftools consensus, 0=skip
+export MARKDUP="${MARKDUP:-1}"                       # 1=mark duplicates, 0=skip
+export FAST_PATH_ONLY="${FAST_PATH_ONLY:-0}"         # 1=do not fallback to FASTQ path
+export MIN_FREE_GB="${MIN_FREE_GB:-30}"              # Minimum free disk space in GB
+export MAX_RETRIES="${MAX_RETRIES:-3}"               # Maximum retry attempts
+export RETRY_DELAY="${RETRY_DELAY:-10}"              # Base retry delay in seconds
 
 # ============================================================================
 # MODULE LOADING SECTION
@@ -34,8 +50,13 @@ source_module() {
     
     if [[ -f "$module_path" ]]; then
         echo "Loading module: $module_name"
-        source "$module_path"
-        echo "✓ Module loaded: $module_name"
+        if source "$module_path"; then
+            echo "✓ Module loaded: $module_name"
+        else
+            echo "✗ ERROR: Failed to load module: $module_name"
+            echo "Module path: $module_path"
+            exit 1
+        fi
     else
         echo "✗ ERROR: Module not found: $module_path"
         echo "Please ensure all required modules are in the modules directory."
@@ -60,22 +81,60 @@ echo ""
 echo "✓ All modules loaded successfully"
 echo ""
 
+# Note: Utility functions moved to tools_check.sh module for better separation of concerns
+
 # ============================================================================
 # MAIN PIPELINE EXECUTION
 # ============================================================================
 
 # Initialize all configuration and environment
 print_header "INITIALIZING PIPELINE ENVIRONMENT"
-initialize_configuration
+if ! initialize_configuration; then
+    echo "FATAL: Failed to initialize configuration"
+    exit 1
+fi
 
 # Initialize logging
-initialize_logs
+if ! initialize_logs; then
+    echo "FATAL: Failed to initialize logging"
+    exit 1
+fi
 
 # Check tool availability 
-initialize_tools
+if ! initialize_tools; then
+    echo "FATAL: Failed to initialize tools"
+    exit 1
+fi
 
-# Setup SRA configuration
-initialize_sra
+# Setup SRA configuration and put SRA cache on configured volume
+if ! initialize_sra; then
+    echo "FATAL: Failed to initialize SRA configuration"
+    exit 1
+fi
+
+# Configure SRA cache location
+if command -v vdb-config >/dev/null 2>&1; then
+    echo "Configuring SRA cache location: $SRA_CACHE"
+    vdb-config --set /repository/user/main/public/root="$SRA_CACHE" >/dev/null 2>&1 || true
+fi
+
+# Check initial disk space (function now in tools_check.sh module)
+if ! check_initial_disk_space; then
+    echo "FATAL: Disk space check failed"
+    exit 1
+fi
+
+# Display current configuration
+print_section "PIPELINE CONFIGURATION"
+echo -e "${BOLD}Environment Toggles:${NC}"
+echo -e "  ${CYAN}THREADS_PER_JOB:${NC} $THREADS_PER_JOB"
+echo -e "  ${CYAN}CALL_CONSENSUS:${NC} $([[ "$CALL_CONSENSUS" == "1" ]] && echo "${GREEN}enabled${NC}" || echo "${RED}disabled${NC}")"
+echo -e "  ${CYAN}MARKDUP:${NC} $([[ "$MARKDUP" == "1" ]] && echo "${GREEN}enabled${NC}" || echo "${RED}disabled${NC}")"
+echo -e "  ${CYAN}FAST_PATH_ONLY:${NC} $([[ "$FAST_PATH_ONLY" == "1" ]] && echo "${YELLOW}true${NC} (no FASTQ fallback)" || echo "${GREEN}false${NC} (FASTQ fallback allowed)")"
+echo -e "  ${CYAN}MIN_FREE_GB:${NC} $MIN_FREE_GB GB"
+echo -e "  ${CYAN}MAX_RETRIES:${NC} $MAX_RETRIES"
+echo -e "  ${CYAN}SRA_CACHE:${NC} $SRA_CACHE"
+echo ""
 
 # Export all required variables for parallel processing
 export_parallel_environment() {
@@ -86,6 +145,11 @@ export_parallel_environment() {
     export ENABLE_GOOGLE_DRIVE AUTO_UPLOAD_GDRIVE
     export ENABLE_ALIGNMENT_MODE ALIGNMENT_MODE SUBSPECIES_REF PREFERRED_ALIGNER
     export ENABLE_SUBSPECIES_DETECTION THREADS
+    
+    # Enhanced pipeline configuration (from reference pattern)
+    export THREADS_PER_JOB CALL_CONSENSUS MARKDUP FAST_PATH_ONLY
+    export MIN_FREE_GB MAX_RETRIES RETRY_DELAY SRA_CACHE
+    export PARALLEL_JOBS
 
     # Color variables
     export RED GREEN YELLOW BLUE PURPLE CYAN WHITE GRAY NC
@@ -109,29 +173,28 @@ export_parallel_environment
 
 # Export all module functions for parallel processing
 export_module_functions() {
-    # From srr_processing.sh
-    export -f extract_mito_with_sam_dump
-    export -f extract_mito_with_minimap2_streaming
-    export -f extract_mito_adaptive_streaming
-    export -f extract_mito_original_fastq
-    export -f extract_mito_with_fastq
-    export -f process_bam_to_consensus
-    export -f process_aligned_srr
-    export -f process_nonaligned_srr
+    # Core processing functions
+    export -f process_one_srr              # Unified robust worker function
+    export -f process_bam_to_consensus      # Common post-processing
+    export -f detect_mito_contigs          # Auto-detection utility
     
-    # From config_setup.sh
+    # Configuration functions
     export -f select_subspecies_reference
     export -f get_mt_region_name
     
-    # From sra_config.sh
+    # SRA management functions
     export -f check_sra_alignments
     export -f cleanup_failed_srr
     export -f cleanup_header_cache
     
-    # From tools_check.sh
+    # Utility functions (now in tools_check.sh)
     export -f safe_execute
+    export -f require_free_gb
+    export -f retry
+    export -f check_initial_disk_space
+    export -f setup_reference_index
     
-    # From logging_utils.sh
+    # Logging functions
     export -f log_error
     export -f log_success
     export -f log_info
@@ -145,18 +208,29 @@ export_module_functions() {
     export -f _update_parallel_status
     export -f _finalize_monitoring
     
-    # From parallel_processing.sh
-    export -f process_srr_parallel
+    # Parallel processing functions
+    export -f process_srr_parallel          # Unified parallel worker
     export -f show_parallel_progress
     
-    # From gdrive_upload.sh
+    # Google Drive functions
     export -f setup_google_drive
     export -f upload_to_google_drive
     export -f ask_google_drive_upload
     export -f handle_google_drive_upload
+    
+    # Legacy functions (deprecated but kept for compatibility)
+    export -f process_aligned_srr           # Redirects to process_one_srr
+    export -f process_nonaligned_srr        # Redirects to process_one_srr
+    export -f extract_mito_with_sam_dump    # Deprecated
+    export -f extract_mito_with_minimap2_streaming  # Deprecated
+    export -f extract_mito_adaptive_streaming       # Deprecated
+    export -f extract_mito_original_fastq           # Deprecated
+    export -f extract_mito_with_fastq               # Deprecated
 }
 
 export_module_functions
+
+# Note: Functions moved to modules for better separation of concerns
 
 # Initialize global counters
 declare -i TOTAL_PROCESSED=0
@@ -174,23 +248,61 @@ declare -a NONALIGNED_SRRS=()
 # PHASE 1: Scan all SRRs and separate them into aligned/non-aligned lists
 print_header "PHASE 1: SCANNING SRRs FOR ALIGNMENT DATA"
 
+# Note: Using manual error handling throughout pipeline
+
+# Debug: Show what input file we're using
+input_file="${1:-$DEFAULT_ACCESSION_LIST}"
+# echo "Debug: Using input file: $input_file"
+# echo "Debug: File exists check: $(test -f "$input_file" && echo "YES" || echo "NO")"
+# if [[ -f "$input_file" ]]; then
+#     echo "Debug: File contents:"
+#     if cat "$input_file" | head -5; then
+#         echo "Debug: File read successful"
+#     else
+#         echo "Debug: File read failed, but continuing..."
+#     fi
+# else
+#     echo "ERROR: Input file not found: $input_file"
+#     echo "Available files in /data:"
+#     ls -la /data/ 2>/dev/null || echo "  /data directory not accessible"
+#     echo "FATAL: Cannot proceed without input file. Exiting..."
+#     exit 1
+# fi
+
+# echo "Debug: About to start while loop..."
+
 declare -i TOTAL_SRRS=0
 
 while read -r SRR; do
+#   echo "Debug: Read SRR line: '$SRR'"
+  
   # Skip empty lines and comments
   [[ -z "$SRR" || "$SRR" =~ ^#.*$ ]] && continue
   
   ((TOTAL_SRRS++))
+#   echo "Debug: Processing SRR $TOTAL_SRRS: $SRR"
   echo -e "\n${BOLD}Checking Run $SRR${NC} ${GRAY}($TOTAL_SRRS)${NC} for alignment data..."
   
+  # Check SRA alignments with proper waiting
   if check_sra_alignments "$SRR"; then
+    alignment_result=0
+  else
+    alignment_result=1
+  fi
+  
+  if [[ $alignment_result -eq 0 ]]; then
     echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Has alignment data ${ARROW_SYMBOL} will use ${CYAN}sam-dump${NC} approach"
     ALIGNED_SRRS+=("$SRR")
   else
     echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} No alignment data ${ARROW_SYMBOL} will require ${CYAN}fasterq-dump${NC} approach"
     NONALIGNED_SRRS+=("$SRR")
   fi
-done < "${1:-$DEFAULT_ACCESSION_LIST}"
+  
+  # Ensure all background processes are cleaned up
+  sleep 0.5
+done < "$input_file"
+
+# Continue with manual error handling (no strict mode re-enabling)
 
 print_section "SCAN RESULTS"
 echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Scan complete!"
@@ -255,7 +367,7 @@ echo ""
 
 if [[ ${#SUCCESSFUL_SRRS[@]} -gt 0 ]]; then
     echo -e "${GREEN}${SUCCESS_SYMBOL} Successfully processed SRRs:${NC}"
-    local i=1
+    i=1
     for srr in "${SUCCESSFUL_SRRS[@]}"; do
         echo -e "  ${GRAY}${i}.${NC} ${GREEN}$srr${NC}"
         ((i++))
@@ -265,7 +377,7 @@ fi
 
 if [[ ${#FAILED_SRRS[@]} -gt 0 ]]; then
     echo -e "${RED}${ERROR_SYMBOL} Failed SRRs:${NC}"
-    local i=1
+    i=1
     for srr in "${FAILED_SRRS[@]}"; do
         echo -e "  ${GRAY}${i}.${NC} ${RED}$srr${NC}"
         ((i++))
@@ -277,6 +389,8 @@ fi
 echo "All results saved in: $OUTDIR"
 echo "  BAM files: $OUTDIR/bam/"
 echo "  Mitochondrial sequences: $OUTDIR/mito_fasta/*_mito_sequences.fasta"
+echo "  SRA cache: $SRA_CACHE"
+echo "  Temporary files: $TMPDIR"
 echo "Processing logs:"
 echo "  Success log: $SUCCESS_LOG"
 echo "  Error log: $ERROR_LOG"
@@ -289,6 +403,19 @@ handle_google_drive_upload "$SUCCESSFUL"
 
 # Finalize logs
 finalize_logs "$TOTAL_PROCESSED" "$SUCCESSFUL" "$FAILED"
+
+echo ""
+print_section "USAGE EXAMPLES"
+echo -e "${BOLD}Run with environment toggles:${NC}"
+echo -e "  ${CYAN}# Fast path only (no FASTQ fallback):${NC}"
+echo -e "  FAST_PATH_ONLY=1 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Disable consensus calling and duplicate marking:${NC}"
+echo -e "  CALL_CONSENSUS=0 MARKDUP=0 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Use more threads per job:${NC}"
+echo -e "  THREADS_PER_JOB=8 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Custom retry and disk space settings:${NC}"
+echo -e "  MAX_RETRIES=5 MIN_FREE_GB=50 ./seqGet_aws.sh accessions.txt"
+echo ""
 
 # Exit with appropriate code
 if [[ $FAILED -gt 0 ]]; then

@@ -1,101 +1,53 @@
 #!/usr/bin/env bash
 # Parallel Processing and Monitoring Module
 # Handles parallel job execution, monitoring, and coordination
+# Enhanced with robust resource management and improved worker dispatch
 
-# Function to process a single SRR in parallel context
+# Unified parallel worker function using the robust process_one_srr pattern
 process_srr_parallel() {
     local srr="$1"
     local srr_type="$2"  # "aligned" or "nonaligned"
     local job_id="$3"
     
-    # Set up job-specific environment (preserve original TMPDIR)
-    local original_tmpdir="$TMPDIR"
-    local job_tmpdir="$TMPDIR/job_${job_id}"
-    mkdir -p "$job_tmpdir"
+    # Create a specific debug log file for this job
+    local debug_log="$TMPDIR/${srr}_${srr_type}_debug.log"
     
-    # Use job-specific temp for this process only
-    export TMPDIR="$job_tmpdir"
-    export TMP="$job_tmpdir"
-    export TEMP="$job_tmpdir"
+    echo "[JOB $job_id] Starting processing of $srr ($srr_type) at $(date)" | tee -a "$debug_log"
+    echo "[JOB $job_id] Debug log: $debug_log" | tee -a "$debug_log"
     
-    # Set up job-specific logs and status files
-    local job_error_log="$TMPDIR/job_${job_id}_error.log"
-    local job_success_log="$TMPDIR/job_${job_id}_success.log"
-    local job_status_file="$original_tmpdir/job_${job_id}_status.txt"
-    export JOB_LOG="$job_success_log"  # For monitor_progress to use
-    export JOB_STATUS_FILE="$job_status_file"  # For tracking current file/status
+    # Use the robust process_one_srr function with proper exit code handling
+    local temp_output
+    temp_output=$(mktemp)
     
-    # Initialize job status file
-    echo "JOB_ID=$job_id" > "$job_status_file"
-    echo "SRR=$srr" >> "$job_status_file"
-    echo "TYPE=$srr_type" >> "$job_status_file"
-    echo "STATUS=starting" >> "$job_status_file"
-    echo "START_TIME=$(date '+%Y-%m-%d %H:%M:%S')" >> "$job_status_file"
-    echo "CURRENT_FILE=" >> "$job_status_file"
-    echo "CURRENT_SIZE=" >> "$job_status_file"
-    echo "STEP=" >> "$job_status_file"
+    # Run process_one_srr and capture both output and exit code
+    set -o pipefail
+    process_one_srr "$srr" "$THREADS_PER_JOB" "$srr_type" 2>&1 | tee "$temp_output"
+    local process_exit_code=${PIPESTATUS[0]}
+    set +o pipefail
     
-    echo "[JOB $job_id] Processing $srr ($srr_type) at $(date)" | tee -a "$job_error_log"
+    # Append output to debug log
+    cat "$temp_output" >> "$debug_log"
+    rm -f "$temp_output"
     
-    local success=false
-    local read_count=0
-    
-    # Process based on type
-    if [[ "$srr_type" == "aligned" ]]; then
-        # Update status before processing
-        sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
-        sed -i "s/STEP=.*/STEP=sam-dump + alignment/" "$job_status_file"
-        
-        if process_aligned_srr "$srr" "$job_id"; then
-            success=true
-            read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
-            # Update final status
-            sed -i "s/STATUS=.*/STATUS=completed/" "$job_status_file"
-            sed -i "s/STEP=.*/STEP=finished/" "$job_status_file"
-        else
-            sed -i "s/STATUS=.*/STATUS=failed/" "$job_status_file"
-        fi
-    else
-        # Update status before processing
-        sed -i "s/STATUS=.*/STATUS=processing/" "$job_status_file"
-        sed -i "s/STEP=.*/STEP=fasterq-dump + alignment/" "$job_status_file"
-        
-        if process_nonaligned_srr "$srr" "$job_id"; then
-            success=true
-            read_count=$(samtools view -c "$OUTDIR/bam/${srr}_mito.bam" 2>/dev/null || echo "0")
-            # Update final status
-            sed -i "s/STATUS=.*/STATUS=completed/" "$job_status_file"
-            sed -i "s/STEP=.*/STEP=finished/" "$job_status_file"
-        else
-            sed -i "s/STATUS=.*/STATUS=failed/" "$job_status_file"
-        fi
-    fi
-    
-    # Update counters atomically
-    if [[ "$success" == true ]]; then
+    if [[ $process_exit_code -eq 0 ]]; then
         atomic_increment "successful" 1
         atomic_append "successful_srrs" "$srr"
-        echo "[JOB $job_id] SUCCESS: $srr completed with $read_count reads" | tee -a "$job_success_log"
+        echo "[JOB $job_id] SUCCESS: $srr completed at $(date)" | tee -a "$debug_log"
+        return 0
     else
         atomic_increment "failed" 1
         atomic_append "failed_srrs" "$srr"
-        echo "[JOB $job_id] FAILED: $srr" | tee -a "$job_error_log"
+        echo "[JOB $job_id] FAILED: $srr with exit code $process_exit_code at $(date)" | tee -a "$debug_log"
+        return $process_exit_code
     fi
-    
-    atomic_increment "processed" 1
-    
-    # Restore original environment
-    export TMPDIR="$original_tmpdir"
-    export TMP="$original_tmpdir"
-    export TEMP="$original_tmpdir"
-    
-    # Clean up job-specific temp directory but keep status file for monitoring
-    rm -rf "$job_tmpdir"
-    
-    # Mark completion time in status file
-    echo "END_TIME=$(date '+%Y-%m-%d %H:%M:%S')" >> "$job_status_file"
-    
-    return $([[ "$success" == true ]] && echo 0 || echo 1)
+}
+
+# Legacy parallel worker function (DEPRECATED - kept for reference only)
+process_srr_parallel_legacy() {
+    # DEPRECATED: This function is kept for reference only
+    # All processing now uses the unified process_one_srr function
+    echo "ERROR: Legacy function process_srr_parallel_legacy called. Use process_srr_parallel instead."
+    return 1
 }
 
 # Function to display parallel job progress summary
@@ -225,7 +177,7 @@ initialize_parallel_counters() {
     echo "0" > "$TMPDIR/.processed_counter"
 }
 
-# Function to process SRRs in parallel using GNU parallel
+# Enhanced parallel processing function with robust resource management
 process_srrs_in_parallel() {
     local srr_type="$1"  # "aligned" or "nonaligned"
     local srr_array_name="$2"  # "ALIGNED_SRRS" or "NONALIGNED_SRRS"
@@ -239,7 +191,19 @@ process_srrs_in_parallel() {
         return 0
     fi
     
-    echo -e "${CYAN}${GEAR_SYMBOL}${NC} Using parallel processing with ${BOLD}$PARALLEL_JOBS${NC} jobs..."
+    # Calculate optimal parallel jobs based on resources
+    local total_cores
+    total_cores=$(nproc)
+    local optimal_jobs
+    optimal_jobs=$(( (total_cores > 2 ? total_cores - 2 : total_cores) / THREADS_PER_JOB ))
+    [[ $optimal_jobs -lt 1 ]] && optimal_jobs=1
+    
+    # Use the smaller of configured PARALLEL_JOBS or calculated optimal
+    local actual_jobs
+    actual_jobs=$([[ $PARALLEL_JOBS -lt $optimal_jobs ]] && echo "$PARALLEL_JOBS" || echo "$optimal_jobs")
+    
+    echo -e "${CYAN}${GEAR_SYMBOL}${NC} Cores: $total_cores; threads/job: $THREADS_PER_JOB; parallel jobs: $actual_jobs"
+    echo -e "${CYAN}${GEAR_SYMBOL}${NC} Using robust parallel processing for ${BOLD}$srr_count${NC} ${srr_type} SRRs..."
     
     # Create job input file for parallel processing
     local job_file="$TMPDIR/${srr_type}_jobs.txt"
@@ -249,12 +213,26 @@ process_srrs_in_parallel() {
         echo "${srr_array[$i]} $srr_type $((i+1))" >> "$job_file"
     done
     
-    # Run parallel processing with enhanced progress monitoring
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting parallel processing of ${srr_type} SRRs..."
+    # Run parallel processing with enhanced monitoring
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting robust parallel processing of ${srr_type} SRRs..."
     
-    # Start parallel processing in background
-    parallel --jobs "$PARALLEL_JOBS" --colsep ' ' process_srr_parallel :::: "$job_file" &
-    local parallel_pid=$!
+    # Choose between GNU parallel and xargs based on availability
+    if command -v parallel >/dev/null 2>&1; then
+        echo "[parallel] Using GNU parallel for optimal job dispatch"
+        # Start parallel processing in background with container-safe options
+        # Disable TTY and interactive features for container environment
+        PARALLEL_SHELL=/bin/bash \
+        parallel --jobs "$actual_jobs" --colsep ' ' --joblog "$TMPDIR/parallel_${srr_type}.log" \
+            --no-notice \
+            'process_srr_parallel {}' :::: "$job_file" </dev/null &
+        local parallel_pid=$!
+    else
+        echo "[parallel] GNU parallel not found; using xargs -P $actual_jobs"
+        # Fallback to xargs with container-safe options
+        xargs -a "$job_file" -n1 -P "$actual_jobs" -I{} \
+            bash -c 'set -a; process_srr_parallel {} > "$TMPDIR/{}_$$.log" 2>&1' </dev/null &
+        local parallel_pid=$!
+    fi
     
     # Show enhanced progress monitoring
     show_parallel_progress "$srr_type" "$srr_count" "$parallel_pid"
@@ -271,8 +249,8 @@ process_srrs_in_parallel() {
     
     # Clean up temporary files
     rm -f "$job_file"
-    # Clean up job status files for this batch
-    rm -f "$TMPDIR/job_"*"_status.txt" 2>/dev/null || true
+    # Keep parallel log for debugging but clean up individual job logs
+    find "$TMPDIR" -name "*_[0-9]*.log" -type f -delete 2>/dev/null || true
     
     return $parallel_exit_code
 }
