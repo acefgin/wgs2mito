@@ -251,6 +251,25 @@ alias mito-run-debug='docker run -it --rm \
     -e MAX_RETRIES=1 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
+# Cached mode (full SRA caching enabled for repeated runs)
+alias mito-run-cached='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v $(pwd)/reference:/pipeline/reference:ro \
+    -v /mnt/data/results:/mnt/data/results:rw \
+    -e PARALLEL_JOBS=8 \
+    -e THREADS_PER_JOB=4 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e CALL_CONSENSUS=1 \
+    -e MARKDUP=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=0 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
+    -e MIN_FREE_GB=30 \
+    -e MAX_RETRIES=3 \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
 # Subspecies-specific aliases with streaming optimization
 alias mito-run-mus='docker run -d \
     -v $(pwd)/data:/data:ro \
@@ -373,7 +392,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
 echo "Enhanced Mito Pipeline aliases loaded! Available commands:"
 echo ""
 echo "  BASIC COMMANDS:"
-echo "  mito-run           - Default settings (streaming enabled, GATK-style consensus)"
+echo "  mito-run           - Default settings (caching enabled, GATK-style consensus)"
 echo "  mito-run-file FILE - Run with custom input file"
 echo "  mito-interactive   - Interactive mode with enhanced settings"
 echo "  mito-run-fast      - Maximum streaming performance (fastest, minimal downloads)"
@@ -386,6 +405,7 @@ echo ""
 echo "  PERFORMANCE MODES:"
 echo "  mito-run-high      - High-performance mode (4 jobs × 8 threads, GATK consensus, 50GB min)"
 echo "  mito-run-conservative - Conservative mode (2 jobs × 2 threads, streaming enabled)"
+echo "  mito-run-cached    - Full SRA caching enabled (best for repeated runs with same accessions)"
 echo "  mito-run-debug     - Debug mode (single job, no streaming, minimal resources)"
 echo ""
 echo "  SUBSPECIES-SPECIFIC COMMANDS:"
