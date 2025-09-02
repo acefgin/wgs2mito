@@ -44,7 +44,10 @@ VERBOSE=false
 # Storage paths to clean
 declare -a CACHE_DIRS=(
     "/tmp/sra-cache"
+    "/tmp/sra-cache-*"
     "/tmp/ncbi-tmp"
+    "/tmp/ncbi-cache"
+    "/tmp/ncbi-cache-*"
     "/tmp/blockmgr-*"
     "/tmp/.com.google.Chrome.*"
     "/tmp/spark-*"
@@ -55,6 +58,15 @@ declare -a CACHE_DIRS=(
     "/root/.ncbi"
     "/var/cache/sra-tools"
     "/var/tmp/sra-*"
+    "/mnt/data/results/ncbi-cache"
+    "/mnt/data/results/ncbi-cache-process"
+    "/mnt/data/results/sra_cache"
+    "/mnt/data/results/.ncbi"
+    "/mnt/data/results/temp/sra-*"
+    "/mnt/data/results/temp/ncbi-*"
+    "/pipeline/results/sra_cache"
+    "/pipeline/results/temp"
+    "/pipeline/results/ncbi-cache"
 )
 
 declare -a TEMP_FILE_PATTERNS=(
@@ -69,6 +81,20 @@ declare -a TEMP_FILE_PATTERNS=(
     "/tmp/clr-debug-pipe-*"
     "/tmp/dotnet-diagnostic-*"
     "/tmp/CoreFxPipe_*"
+    "/mnt/data/results/temp/*.sam"
+    "/mnt/data/results/temp/*.bam"
+    "/mnt/data/results/temp/*.fastq"
+    "/mnt/data/results/temp/*.fq"
+    "/mnt/data/results/temp/*.sra"
+    "/mnt/data/results/temp/*.log"
+    "/mnt/data/results/temp/tmp*"
+    "/mnt/data/results/temp/*temp*"
+    "/pipeline/results/temp/*.sam"
+    "/pipeline/results/temp/*.bam"
+    "/pipeline/results/temp/*.fastq"
+    "/pipeline/results/temp/*.fq"
+    "/pipeline/results/temp/*.sra"
+    "/pipeline/results/temp/*.log"
 )
 
 declare -a DOCKER_CLEANUP_ITEMS=(
@@ -238,6 +264,8 @@ show_disk_usage() {
         "/tmp"
         "/var/log"
         "/home/cxl"
+        "/mnt/data/results"
+        "/pipeline/results"
         "$DEPLOYMENT_DIR"
     )
     
@@ -262,6 +290,7 @@ clean_sra_cache() {
     local sra_config_dirs=(
         "/home/cxl/.ncbi/user-settings.mkfg"
         "/root/.ncbi/user-settings.mkfg"
+        "/mnt/data/results/.ncbi/user-settings.mkfg"
     )
     
     for config in "${sra_config_dirs[@]}"; do
@@ -269,6 +298,33 @@ clean_sra_cache() {
             print_info "Backing up SRA config: $config"
             if [[ "$DRY_RUN" == "false" ]]; then
                 cp "$config" "${config}.backup.$(date +%s)" 2>/dev/null || true
+            fi
+        fi
+    done
+    
+    # Clean pipeline-specific SRA cache directories
+    local pipeline_cache_dirs=(
+        "/mnt/data/results/sra_cache"
+        "/mnt/data/results/ncbi-cache"
+        "/mnt/data/results/ncbi-cache-process"
+        "/pipeline/results/sra_cache"
+        "/pipeline/results/ncbi-cache"
+    )
+    
+    for cache_dir in "${pipeline_cache_dirs[@]}"; do
+        if [[ -d "$cache_dir" ]]; then
+            local size=$(get_size "$cache_dir")
+            if [[ "$size" != "0B" ]]; then
+                print_info "Found pipeline SRA cache: $cache_dir ($size)"
+                if [[ "$INTERACTIVE" == "true" ]]; then
+                    read -p "  Clean pipeline SRA cache in $cache_dir? [Y/n]: " -n 1 -r
+                    echo
+                    if [[ $REPLY =~ ^[Yy]?$ ]]; then
+                        safe_remove "$cache_dir" "pipeline SRA cache: $(basename "$cache_dir")"
+                    fi
+                else
+                    safe_remove "$cache_dir" "pipeline SRA cache: $(basename "$cache_dir")"
+                fi
             fi
         fi
     done
@@ -290,6 +346,29 @@ clean_temp_files() {
     # Clean old mito_test directories
     find /tmp -maxdepth 1 -type d -name "mito_test_*" -mtime +1 2>/dev/null | while read -r test_dir; do
         safe_remove "$test_dir" "old test directory: $(basename "$test_dir")"
+    done
+    
+    # Clean pipeline-specific temp directories
+    local pipeline_temp_dirs=(
+        "/mnt/data/results/temp"
+        "/pipeline/results/temp"
+    )
+    
+    for temp_dir in "${pipeline_temp_dirs[@]}"; do
+        if [[ -d "$temp_dir" ]]; then
+            print_info "Checking pipeline temp directory: $temp_dir"
+            # Clean files older than 1 day
+            find "$temp_dir" -type f -mtime +1 2>/dev/null | while read -r old_file; do
+                safe_remove "$old_file" "old pipeline temp file: $(basename "$old_file")"
+            done
+            
+            # Clean empty directories
+            find "$temp_dir" -type d -empty -mtime +1 2>/dev/null | while read -r empty_dir; do
+                if [[ "$empty_dir" != "$temp_dir" ]]; then  # Don't remove the temp_dir itself
+                    safe_remove "$empty_dir" "empty temp directory: $(basename "$empty_dir")"
+                fi
+            done
+        fi
     done
 }
 
@@ -313,16 +392,41 @@ clean_docker_resources() {
     docker system df 2>/dev/null || print_warning "Unable to get Docker system info"
     echo
     
+    # Show mito-pipeline specific containers
+    local mito_containers=$(docker ps -a --filter "ancestor=mito-pipeline-aws" --format "table {{.ID}}\t{{.Image}}\t{{.Status}}\t{{.Names}}" 2>/dev/null || echo "")
+    if [[ -n "$mito_containers" ]]; then
+        print_info "Mito-pipeline containers found:"
+        echo "$mito_containers"
+        echo
+    fi
+    
     # Clean up Docker resources
     if [[ "$INTERACTIVE" == "true" ]]; then
-        read -p "Clean Docker containers, images, and cache? [Y/n]: " -n 1 -r
+        # Ask about mito-pipeline containers first
+        if [[ -n "$mito_containers" ]]; then
+            read -p "Stop and remove mito-pipeline containers? [Y/n]: " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]?$ ]]; then
+                if [[ "$DRY_RUN" == "false" ]]; then
+                    print_info "Stopping mito-pipeline containers..."
+                    docker stop $(docker ps -q --filter "ancestor=mito-pipeline-aws") 2>/dev/null || true
+                    print_info "Removing mito-pipeline containers..."
+                    docker rm $(docker ps -aq --filter "ancestor=mito-pipeline-aws") 2>/dev/null || true
+                    print_success "Mito-pipeline containers cleaned up"
+                else
+                    print_warning "DRY RUN: Would clean mito-pipeline containers"
+                fi
+            fi
+        fi
+        
+        read -p "Clean all Docker containers, images, and cache? [y/N]: " -n 1 -r
         echo
-        if [[ $REPLY =~ ^[Yy]?$ ]]; then
+        if [[ $REPLY =~ ^[Yy]$ ]]; then
             if [[ "$DRY_RUN" == "false" ]]; then
                 print_info "Cleaning Docker containers..."
                 docker container prune -f 2>/dev/null || print_warning "Failed to clean containers"
                 
-                print_info "Cleaning Docker images..."
+                print_info "Cleaning Docker images (keep mito-pipeline-aws)..."
                 docker image prune -f 2>/dev/null || print_warning "Failed to clean images"
                 
                 print_info "Cleaning Docker volumes..."
@@ -339,7 +443,23 @@ clean_docker_resources() {
                 print_warning "DRY RUN: Would clean Docker resources"
             fi
         else
-            print_warning "Skipped Docker cleanup"
+            print_warning "Skipped general Docker cleanup"
+        fi
+    else
+        # Non-interactive mode - clean mito containers but preserve the image
+        if [[ "$DRY_RUN" == "false" ]]; then
+            print_info "Cleaning mito-pipeline containers (non-interactive)..."
+            docker stop $(docker ps -q --filter "ancestor=mito-pipeline-aws") 2>/dev/null || true
+            docker rm $(docker ps -aq --filter "ancestor=mito-pipeline-aws") 2>/dev/null || true
+            
+            print_info "Cleaning general Docker resources..."
+            docker container prune -f 2>/dev/null || true
+            docker volume prune -f 2>/dev/null || true
+            docker network prune -f 2>/dev/null || true
+            
+            print_success "Docker cleanup completed (non-interactive)"
+        else
+            print_warning "DRY RUN: Would clean Docker resources"
         fi
     fi
 }
@@ -353,6 +473,8 @@ clean_system_logs() {
         "/tmp/*.log"
         "$DEPLOYMENT_DIR/logs"
         "$DEPLOYMENT_DIR/../logs"
+        "/mnt/data/results/logs"
+        "/pipeline/results/logs"
     )
     
     for log_location in "${log_dirs[@]}"; do
@@ -399,10 +521,12 @@ show_space_freed() {
     # Recommendations
     echo -e "\n${BOLD}💡 Recommendations:${NC}"
     echo -e "  • Run storage optimization before starting large pipelines"
-    echo -e "  • Monitor /tmp directory for large intermediate files"
-    echo -e "  • Configure SRA toolkit to use dedicated cache directory"
+    echo -e "  • Monitor /tmp and /mnt/data/results directories for large files"
+    echo -e "  • Use 'mito-stop' to clean up containers when pipeline is complete"
+    echo -e "  • Configure SRA toolkit cache to use temporary directories"
     echo -e "  • Set up log rotation for pipeline logs"
     echo -e "  • Consider moving results to external storage when analysis is complete"
+    echo -e "  • Use 'docker system prune' regularly to clean Docker resources"
 }
 
 # Main cleanup function
@@ -412,11 +536,19 @@ run_cleanup() {
     # Show initial disk usage
     show_disk_usage
     
-    # Run cleanup operations
-    clean_sra_cache
-    clean_temp_files
-    clean_docker_resources
-    clean_system_logs
+    # Run cleanup operations based on mode
+    if [[ "${DOCKER_ONLY:-false}" == "true" ]]; then
+        clean_docker_resources
+    elif [[ "${SRA_ONLY:-false}" == "true" ]]; then
+        clean_sra_cache
+        clean_temp_files
+    else
+        # Full cleanup
+        clean_sra_cache
+        clean_temp_files
+        clean_docker_resources
+        clean_system_logs
+    fi
     
     # Show results
     show_space_freed
@@ -436,12 +568,16 @@ OPTIONS:
     -y, --yes           Run in non-interactive mode (auto-yes to all prompts)
     -v, --verbose       Show verbose output
     --show-usage        Show current disk usage and exit
+    --docker-only       Clean only Docker resources (containers, cache)
+    --sra-only          Clean only SRA cache and temporary files
 
 EXAMPLES:
     $0                  # Interactive cleanup
     $0 --dry-run        # See what would be cleaned
     $0 --yes            # Non-interactive cleanup
     $0 --show-usage     # Show disk usage only
+    $0 --docker-only    # Clean only Docker resources
+    $0 --sra-only       # Clean only SRA cache
 
 EOF
 }
@@ -468,6 +604,14 @@ while [[ $# -gt 0 ]]; do
         --show-usage)
             show_disk_usage
             exit 0
+            ;;
+        --docker-only)
+            DOCKER_ONLY=true
+            shift
+            ;;
+        --sra-only)
+            SRA_ONLY=true
+            shift
             ;;
         *)
             print_error "Unknown option: $1"
