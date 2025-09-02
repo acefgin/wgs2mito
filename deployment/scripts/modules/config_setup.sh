@@ -77,6 +77,7 @@ setup_configuration() {
     export PARALLEL_JOBS="${PARALLEL_JOBS:-$(nproc)}"
     export THREADS_PER_JOB="${THREADS_PER_JOB:-4}"
     export ENABLE_PARALLEL="${ENABLE_PARALLEL:-true}"
+    export ENABLE_UNIFIED_PARALLEL="${ENABLE_UNIFIED_PARALLEL:-true}"  # Run aligned and non-aligned SRRs simultaneously
     
     # Enhanced pipeline features based on research findings
     export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do enhanced GATK-style consensus, 0=skip
