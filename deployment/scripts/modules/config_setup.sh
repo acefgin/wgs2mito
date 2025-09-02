@@ -4,7 +4,7 @@
 
 # Load mm10 chromosome mapping for naming convention translation
 load_mm10_mapping() {
-    local mapping_file="${SCRIPT_DIR}/../../reference/mm10_chromosome_mapping.json"
+    local mapping_file="/pipeline/reference/mm10_chromosome_mapping.json"
     if [[ -f "$mapping_file" ]]; then
         export MM10_MAPPING_FILE="$mapping_file"
     else
@@ -77,17 +77,22 @@ setup_configuration() {
     export THREADS_PER_JOB="${THREADS_PER_JOB:-4}"
     export ENABLE_PARALLEL="${ENABLE_PARALLEL:-true}"
     
-    # Robust pipeline features (from reference pattern)
-    export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do bcftools consensus, 0=skip
+    # Enhanced pipeline features based on research findings
+    export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do enhanced GATK-style consensus, 0=skip
     export MARKDUP="${MARKDUP:-1}"                       # 1=mark duplicates, 0=skip
     export FAST_PATH_ONLY="${FAST_PATH_ONLY:-0}"         # 1=do not fallback to FASTQ path
     export MIN_FREE_GB="${MIN_FREE_GB:-30}"              # Minimum free disk space in GB
     export MAX_RETRIES="${MAX_RETRIES:-3}"               # Maximum retry attempts
     export RETRY_DELAY="${RETRY_DELAY:-10}"              # Base retry delay in seconds
     export SRA_CACHE="${SRA_CACHE:-/mnt/data/results/sra_cache}"  # SRA cache directory
+    
+    # Streaming optimization features
+    export STREAMING_FIRST="${STREAMING_FIRST:-1}"       # 1=prefer streaming over downloads, 0=prefer local cache
+    export USE_AWS_S3="${USE_AWS_S3:-1}"                 # 1=use AWS S3 paths for better performance, 0=direct SRR
+    export QUALITY_THRESHOLD="${QUALITY_THRESHOLD:-20}"  # Minimum mapping quality for mitochondrial reads
 
     # Pipeline configuration
-    export DEFAULT_ACCESSION_LIST="../data/accession_lst.txt"
+    export DEFAULT_ACCESSION_LIST="/data/accession_lst.txt"
     export THREADS=4  # Number of threads for alignment
     export CONSENSUS_ORGANISM="Mus musculus"
     export CONSENSUS_SEQUENCE_ID="NC_005089.1"
@@ -379,4 +384,5 @@ export -f print_header
 export -f print_section
 export -f select_subspecies_reference
 export -f get_mt_region_name
+export -f detect_reference_convention
 export -f initialize_configuration

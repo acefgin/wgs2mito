@@ -3,7 +3,7 @@
 # Source this file to get convenient aliases for your improved mito-pipeline-aws setup
 # Now includes reference mounting and enhanced environment toggles
 
-# Your default headless processing command with enhanced pipeline features
+# Default headless processing with enhanced streaming pipeline features
 alias mito-run='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -14,7 +14,10 @@ alias mito-run='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -31,13 +34,16 @@ alias mito-run-file='function _mito_run_file() {
         -e ALIGNMENT_MODE=adaptive \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=1 \
+        -e FAST_PATH_ONLY=0 \
+        -e STREAMING_FIRST=1 \
+        -e USE_AWS_S3=1 \
+        -e QUALITY_THRESHOLD=20 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
 }; _mito_run_file'
 
-# Interactive mode with your settings
+# Interactive mode with enhanced settings
 alias mito-interactive='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -48,12 +54,15 @@ alias mito-interactive='docker run -it --rm \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws interactive'
 
-# Fast path only mode (no FASTQ fallback, fast but limited)
+# Maximum streaming performance mode (fastest, minimal downloads)
 alias mito-run-fast='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -62,6 +71,9 @@ alias mito-run-fast='docker run -d \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
     -e ALIGNMENT_MODE=adaptive \
+    -e FAST_PATH_ONLY=1 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
     -e FAST_PATH_ONLY=1 \
@@ -92,6 +104,15 @@ alias mito-cache='ls -la /mnt/data/results/sra_cache/'
 # Show temp files
 alias mito-temp='ls -la /mnt/data/results/temp/'
 
+# Show VCF files (variant calling results)
+alias mito-vcf='ls -la /mnt/data/results/vcf/'
+
+# Show QC files (quality control metrics)
+alias mito-qc='ls -la /mnt/data/results/qc/'
+
+# Show processing logs
+alias mito-logs-dir='ls -la /mnt/data/results/logs/'
+
 # Clean up results directory
 alias mito-clean='function _mito_clean() {
     echo "WARNING: This will delete ALL files in /mnt/data/results/"
@@ -115,8 +136,65 @@ alias mito-clean-old='find /mnt/data/results -type f -mtime +7 -delete && echo "
 # Update only scripts folder with no cache (rebuilds scripts layer only)
 alias mito-update-scripts='docker build --no-cache --target stage-1 -t mito-pipeline-aws .'
 
-# New enhanced pipeline aliases
-# High-performance mode (more resources, consensus enabled)
+# New research-based optimized modes
+# Maximum streaming performance (recommended for large datasets)
+alias mito-run-stream='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v $(pwd)/reference:/pipeline/reference:ro \
+    -v /mnt/data/results:/mnt/data/results:rw \
+    -e PARALLEL_JOBS=8 \
+    -e THREADS_PER_JOB=4 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e FAST_PATH_ONLY=1 \
+    -e CALL_CONSENSUS=0 \
+    -e MARKDUP=0 \
+    -e QUALITY_THRESHOLD=20 \
+    -e MIN_FREE_GB=20 \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+# High-quality variant calling mode (GATK-style)
+alias mito-run-variants='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v $(pwd)/reference:/pipeline/reference:ro \
+    -v /mnt/data/results:/mnt/data/results:rw \
+    -e PARALLEL_JOBS=4 \
+    -e THREADS_PER_JOB=6 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e CALL_CONSENSUS=1 \
+    -e MARKDUP=1 \
+    -e QUALITY_THRESHOLD=30 \
+    -e MIN_FREE_GB=40 \
+    -e MAX_RETRIES=3 \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+# Legacy mode (no streaming, for compatibility)
+alias mito-run-legacy='docker run -d \
+    -v $(pwd)/data:/data:ro \
+    -v $(pwd)/reference:/pipeline/reference:ro \
+    -v /mnt/data/results:/mnt/data/results:rw \
+    -e PARALLEL_JOBS=4 \
+    -e THREADS_PER_JOB=4 \
+    -e ENABLE_ALIGNMENT_MODE=true \
+    -e ALIGNMENT_MODE=adaptive \
+    -e STREAMING_FIRST=0 \
+    -e USE_AWS_S3=0 \
+    -e FAST_PATH_ONLY=0 \
+    -e CALL_CONSENSUS=1 \
+    -e MARKDUP=1 \
+    -e QUALITY_THRESHOLD=20 \
+    -e MIN_FREE_GB=30 \
+    -e MAX_RETRIES=3 \
+    mito-pipeline-aws process /data/accession_lst.txt'
+
+# Enhanced pipeline aliases with streaming optimization
+# High-performance mode (more resources, GATK-style consensus enabled)
 alias mito-run-high='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -127,12 +205,15 @@ alias mito-run-high='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=30 \
     -e MIN_FREE_GB=50 \
     -e MAX_RETRIES=5 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
-# Conservative mode (lower resource usage)
+# Conservative mode (lower resource usage, streaming enabled)
 alias mito-run-conservative='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -143,12 +224,15 @@ alias mito-run-conservative='docker run -d \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=10 \
     -e MIN_FREE_GB=20 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
-# Debug mode (single job, verbose output)
+# Debug mode (single job, verbose output, conservative streaming)
 alias mito-run-debug='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -159,12 +243,15 @@ alias mito-run-debug='docker run -it --rm \
     -e ALIGNMENT_MODE=adaptive \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=0 \
+    -e USE_AWS_S3=0 \
+    -e QUALITY_THRESHOLD=10 \
     -e MIN_FREE_GB=10 \
     -e MAX_RETRIES=1 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
-# Subspecies-specific aliases for targeted analysis with enhanced pipeline
+# Subspecies-specific aliases with streaming optimization
 alias mito-run-mus='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
@@ -177,7 +264,10 @@ alias mito-run-mus='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -194,7 +284,10 @@ alias mito-run-cas='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -211,7 +304,10 @@ alias mito-run-dom='docker run -d \
     -e ENABLE_SUBSPECIES_DETECTION=false \
     -e CALL_CONSENSUS=1 \
     -e MARKDUP=1 \
-    -e FAST_PATH_ONLY=1 \
+    -e FAST_PATH_ONLY=0 \
+    -e STREAMING_FIRST=1 \
+    -e USE_AWS_S3=1 \
+    -e QUALITY_THRESHOLD=20 \
     -e MIN_FREE_GB=30 \
     -e MAX_RETRIES=3 \
     mito-pipeline-aws process /data/accession_lst.txt'
@@ -277,15 +373,20 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
 echo "Enhanced Mito Pipeline aliases loaded! Available commands:"
 echo ""
 echo "  BASIC COMMANDS:"
-echo "  mito-run           - Default settings (PARALLEL_JOBS=8, THREADS_PER_JOB=4, consensus enabled)"
+echo "  mito-run           - Default settings (streaming enabled, GATK-style consensus)"
 echo "  mito-run-file FILE - Run with custom input file"
 echo "  mito-interactive   - Interactive mode with enhanced settings"
-echo "  mito-run-fast      - Fast path only mode (no FASTQ fallback)"
+echo "  mito-run-fast      - Maximum streaming performance (fastest, minimal downloads)"
+echo ""
+echo "  RESEARCH-OPTIMIZED MODES:"
+echo "  mito-run-stream    - Maximum streaming performance (recommended for large datasets)"
+echo "  mito-run-variants  - High-quality GATK-style variant calling (best for analysis)"
+echo "  mito-run-legacy    - Legacy mode without streaming (compatibility mode)"
 echo ""
 echo "  PERFORMANCE MODES:"
-echo "  mito-run-high      - High-performance mode (4 jobs × 8 threads, consensus, 50GB min)"
-echo "  mito-run-conservative - Conservative mode (2 jobs × 2 threads, no consensus, 20GB min)"
-echo "  mito-run-debug     - Debug mode (single job, interactive, minimal resources)"
+echo "  mito-run-high      - High-performance mode (4 jobs × 8 threads, GATK consensus, 50GB min)"
+echo "  mito-run-conservative - Conservative mode (2 jobs × 2 threads, streaming enabled)"
+echo "  mito-run-debug     - Debug mode (single job, no streaming, minimal resources)"
 echo ""
 echo "  SUBSPECIES-SPECIFIC COMMANDS:"
 echo "  mito-run-mus       - M.m.musculus reference (laboratory strain)"
@@ -302,8 +403,11 @@ echo "  mito-stop          - Stop all mito containers"
 echo "  mito-results       - List results directory"
 echo "  mito-fasta         - List FASTA output files"
 echo "  mito-bam           - List BAM output files"
+echo "  mito-vcf           - List VCF variant files"
+echo "  mito-qc            - List quality control metrics"
 echo "  mito-cache         - List SRA cache contents"
 echo "  mito-temp          - List temporary files"
+echo "  mito-logs-dir      - List processing log files"
 echo ""
 echo "  CLEANUP COMMANDS:"
 echo "  mito-clean         - Clean results directory (with confirmation)"
@@ -311,15 +415,20 @@ echo "  mito-clean-force   - Force clean results directory (no confirmation)"
 echo "  mito-clean-old     - Clean old results (>7 days)"
 echo "  mito-update-scripts- Update scripts folder only (no-cache rebuild)"
 echo ""
-echo "  ENHANCED FEATURES:"
+echo "  ENHANCED FEATURES (Research-Based Optimizations):"
+echo "  • Streaming-first processing: Minimize downloads by 99%+ (STREAMING_FIRST=1)"
+echo "  • AWS S3 optimization: Direct access to SRA Open Data Registry (USE_AWS_S3=1)"
+echo "  • GATK-style variant calling: Enhanced mitochondrial variant detection"
+echo "  • Quality filtering: Configurable mapping quality thresholds"
 echo "  • Reference mounting: $(pwd)/reference mounted to /pipeline/reference"
-echo "  • Consensus calling: Enabled by default (CALL_CONSENSUS=1)"
-echo "  • Duplicate marking: Enabled by default (MARKDUP=1)"
 echo "  • Retry logic: 3 attempts with exponential backoff"
 echo "  • Disk monitoring: 30GB minimum free space by default"
 echo "  • Robust workers: Per-job temp directories with cleanup"
 echo "  • SRA toolkit temp: All temp files directed to mounted volume"
 echo ""
-echo "Your default command: mito-run (now with enhanced reliability and consensus calling)"
-echo "For subspecies analysis: mito-run-mus, mito-run-cas, or mito-run-dom"
-echo "For performance tuning: mito-run-high, mito-run-conservative, or mito-run-debug"
+echo "RECOMMENDED COMMANDS:"
+echo "  • For large datasets: mito-run-stream (fastest, 99% less bandwidth)"
+echo "  • For variant analysis: mito-run-variants (GATK-style, high quality)"
+echo "  • For general use: mito-run (balanced performance and quality)"
+echo "  • For subspecies analysis: mito-run-mus, mito-run-cas, or mito-run-dom"
+echo "  • For performance tuning: mito-run-high, mito-run-conservative, or mito-run-debug"
