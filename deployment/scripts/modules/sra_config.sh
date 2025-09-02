@@ -26,6 +26,7 @@ setup_sra_configuration() {
 /repository/user/main/public/cache-enabled = "true"
 /repository/user/main/public/root = "${MOUNT}/ncbi-cache"
 /repository/user/main/local-root = "${MOUNT}/ncbi-cache-process"
+/tools/prefetch/max_size = "150000000000"
 EOF
 
     echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Created SRA settings file: ${CYAN}${NCBI_SETTINGS}${NC}"
