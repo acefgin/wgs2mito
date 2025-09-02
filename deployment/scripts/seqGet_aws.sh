@@ -26,14 +26,8 @@ set -o pipefail  # Keep pipeline failure detection but allow manual error handli
 ###========================
 ### USER SETTINGS (Environment Toggles)
 ###========================
-# Override these via environment variables before running the script
-export THREADS_PER_JOB="${THREADS_PER_JOB:-4}"       # vCPUs per SRR
-export CALL_CONSENSUS="${CALL_CONSENSUS:-1}"         # 1=do bcftools consensus, 0=skip
-export MARKDUP="${MARKDUP:-1}"                       # 1=mark duplicates, 0=skip
-export FAST_PATH_ONLY="${FAST_PATH_ONLY:-0}"         # 1=do not fallback to FASTQ path
-export MIN_FREE_GB="${MIN_FREE_GB:-30}"              # Minimum free disk space in GB
-export MAX_RETRIES="${MAX_RETRIES:-3}"               # Maximum retry attempts
-export RETRY_DELAY="${RETRY_DELAY:-10}"              # Base retry delay in seconds
+# Configuration is now handled in config_setup.sh module for consistency
+# All environment variables can be overridden before running the script
 
 # ============================================================================
 # MODULE LOADING SECTION
@@ -126,11 +120,14 @@ fi
 
 # Display current configuration
 print_section "PIPELINE CONFIGURATION"
-echo -e "${BOLD}Environment Toggles:${NC}"
+echo -e "${BOLD}Enhanced Pipeline Configuration:${NC}"
 echo -e "  ${CYAN}THREADS_PER_JOB:${NC} $THREADS_PER_JOB"
-echo -e "  ${CYAN}CALL_CONSENSUS:${NC} $([[ "$CALL_CONSENSUS" == "1" ]] && echo "${GREEN}enabled${NC}" || echo "${RED}disabled${NC}")"
+echo -e "  ${CYAN}CALL_CONSENSUS:${NC} $([[ "$CALL_CONSENSUS" == "1" ]] && echo "${GREEN}enabled (GATK-style)${NC}" || echo "${RED}disabled${NC}")"
 echo -e "  ${CYAN}MARKDUP:${NC} $([[ "$MARKDUP" == "1" ]] && echo "${GREEN}enabled${NC}" || echo "${RED}disabled${NC}")"
 echo -e "  ${CYAN}FAST_PATH_ONLY:${NC} $([[ "$FAST_PATH_ONLY" == "1" ]] && echo "${YELLOW}true${NC} (no FASTQ fallback)" || echo "${GREEN}false${NC} (FASTQ fallback allowed)")"
+echo -e "  ${CYAN}STREAMING_FIRST:${NC} $([[ "$STREAMING_FIRST" == "1" ]] && echo "${GREEN}enabled${NC} (minimize downloads)" || echo "${YELLOW}disabled${NC}")"
+echo -e "  ${CYAN}USE_AWS_S3:${NC} $([[ "$USE_AWS_S3" == "1" ]] && echo "${GREEN}enabled${NC} (better performance)" || echo "${YELLOW}disabled${NC}")"
+echo -e "  ${CYAN}QUALITY_THRESHOLD:${NC} $QUALITY_THRESHOLD"
 echo -e "  ${CYAN}MIN_FREE_GB:${NC} $MIN_FREE_GB GB"
 echo -e "  ${CYAN}MAX_RETRIES:${NC} $MAX_RETRIES"
 echo -e "  ${CYAN}SRA_CACHE:${NC} $SRA_CACHE"
@@ -146,9 +143,10 @@ export_parallel_environment() {
     export ENABLE_ALIGNMENT_MODE ALIGNMENT_MODE SUBSPECIES_REF PREFERRED_ALIGNER
     export ENABLE_SUBSPECIES_DETECTION THREADS
     
-    # Enhanced pipeline configuration (from reference pattern)
+    # Enhanced pipeline configuration with streaming optimizations
     export THREADS_PER_JOB CALL_CONSENSUS MARKDUP FAST_PATH_ONLY
     export MIN_FREE_GB MAX_RETRIES RETRY_DELAY SRA_CACHE
+    export STREAMING_FIRST USE_AWS_S3 QUALITY_THRESHOLD
     export PARALLEL_JOBS
 
     # Color variables
@@ -254,27 +252,28 @@ print_header "PHASE 1: SCANNING SRRs FOR ALIGNMENT DATA"
 input_file="${1:-$DEFAULT_ACCESSION_LIST}"
 # echo "Debug: Using input file: $input_file"
 # echo "Debug: File exists check: $(test -f "$input_file" && echo "YES" || echo "NO")"
-# if [[ -f "$input_file" ]]; then
-#     echo "Debug: File contents:"
-#     if cat "$input_file" | head -5; then
-#         echo "Debug: File read successful"
-#     else
-#         echo "Debug: File read failed, but continuing..."
-#     fi
-# else
-#     echo "ERROR: Input file not found: $input_file"
-#     echo "Available files in /data:"
-#     ls -la /data/ 2>/dev/null || echo "  /data directory not accessible"
-#     echo "FATAL: Cannot proceed without input file. Exiting..."
-#     exit 1
-# fi
+if [[ -f "$input_file" ]]; then
+    # echo "Debug: File contents:"
+    # if cat "$input_file" | head -5; then
+    #     echo "Debug: File read successful"
+    # else
+    #     echo "Debug: File read failed, but continuing..."
+    # fi
+    true  # File exists, continue
+else
+    echo "ERROR: Input file not found: $input_file"
+    echo "Available files in /data:"
+    ls -la /data/ 2>/dev/null || echo "  /data directory not accessible"
+    echo "FATAL: Cannot proceed without input file. Exiting..."
+    exit 1
+fi
 
 # echo "Debug: About to start while loop..."
 
 declare -i TOTAL_SRRS=0
 
 while read -r SRR; do
-#   echo "Debug: Read SRR line: '$SRR'"
+  # echo "Debug: Read SRR line: '$SRR'"
   
   # Skip empty lines and comments
   [[ -z "$SRR" || "$SRR" =~ ^#.*$ ]] && continue
@@ -405,16 +404,20 @@ handle_google_drive_upload "$SUCCESSFUL"
 finalize_logs "$TOTAL_PROCESSED" "$SUCCESSFUL" "$FAILED"
 
 echo ""
-print_section "USAGE EXAMPLES"
-echo -e "${BOLD}Run with environment toggles:${NC}"
-echo -e "  ${CYAN}# Fast path only (no FASTQ fallback):${NC}"
-echo -e "  FAST_PATH_ONLY=1 ./seqGet_aws.sh accessions.txt"
-echo -e "  ${CYAN}# Disable consensus calling and duplicate marking:${NC}"
-echo -e "  CALL_CONSENSUS=0 MARKDUP=0 ./seqGet_aws.sh accessions.txt"
-echo -e "  ${CYAN}# Use more threads per job:${NC}"
-echo -e "  THREADS_PER_JOB=8 ./seqGet_aws.sh accessions.txt"
-echo -e "  ${CYAN}# Custom retry and disk space settings:${NC}"
-echo -e "  MAX_RETRIES=5 MIN_FREE_GB=50 ./seqGet_aws.sh accessions.txt"
+print_section "ENHANCED USAGE EXAMPLES"
+echo -e "${BOLD}Optimized configurations based on research findings:${NC}"
+echo -e "  ${CYAN}# Maximum streaming performance (recommended for large datasets):${NC}"
+echo -e "  STREAMING_FIRST=1 USE_AWS_S3=1 FAST_PATH_ONLY=1 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# High-quality mitochondrial variant calling:${NC}"
+echo -e "  CALL_CONSENSUS=1 QUALITY_THRESHOLD=30 MARKDUP=1 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Fast screening mode (alignment only, no variants):${NC}"
+echo -e "  CALL_CONSENSUS=0 MARKDUP=0 FAST_PATH_ONLY=1 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# High-throughput mode with more resources:${NC}"
+echo -e "  THREADS_PER_JOB=8 STREAMING_FIRST=1 USE_AWS_S3=1 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Conservative mode for difficult samples:${NC}"
+echo -e "  FAST_PATH_ONLY=0 MAX_RETRIES=5 QUALITY_THRESHOLD=10 ./seqGet_aws.sh accessions.txt"
+echo -e "  ${CYAN}# Custom storage and performance settings:${NC}"
+echo -e "  MIN_FREE_GB=50 STREAMING_FIRST=0 ./seqGet_aws.sh accessions.txt"
 echo ""
 
 # Exit with appropriate code
