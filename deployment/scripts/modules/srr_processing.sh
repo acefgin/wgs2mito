@@ -22,9 +22,10 @@ set -o pipefail
 detect_mito_contigs() {
     local srr="$1"
     local verbose="${2:-false}"
+    local verify_reads="${3:-false}"
     
     if [[ "$verbose" == "true" ]]; then
-        echo "  Auto-detecting mitochondrial contigs in $srr..."
+        echo "  Auto-detecting mitochondrial contigs in $srr..." >&2
     fi
     
     # Check if cached header is available from check_sra_alignments
@@ -34,7 +35,7 @@ detect_mito_contigs() {
     
     if [[ -n "$header_cache" && -f "$header_cache" ]]; then
         if [[ "$verbose" == "true" ]]; then
-            echo "  Using cached header from alignment check..."
+            echo "  Using cached header from alignment check..." >&2
         fi
         
         # Enhanced mitochondrial contig detection based on research findings
@@ -47,10 +48,16 @@ detect_mito_contigs() {
                     if($i ~ /^LN:/) ln=substr($i,4);
                 }
                 # Enhanced pattern matching for mitochondrial contigs
-                if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|^mitochondrion|^mitochondrial|mito|mitochond|mtdna|^nc_012920|^refseq_mt|^gi\|[0-9]+\|ref\|nc_012920|chrm_|mt_)/ || 
-                   (ln >= 16000 && ln <= 17000) || (ln >= 14000 && ln <= 20000)) {
-                    # Prioritize exact mitochondrial length matches (16569 bp for human)
-                    priority = (ln >= 16000 && ln <= 17000) ? 1 : 2
+                # First check name-based patterns (higher priority)
+                if (tolower(sn) ~ /^(mt|chrm|chrmt|mitochondrion|mitochondrial|mtdna|nc_012920|refseq_mt)$/ || 
+                    tolower(sn) ~ /^gi\|[0-9]+\|ref\|nc_012920/ ||
+                    tolower(sn) ~ /(chrm_|mt_|mitochond)/) {
+                    priority = 1
+                    print priority ":" sn
+                }
+                # Then check length-based patterns for mitochondrial size (14-20kb) with strict name filtering
+                else if (ln >= 14000 && ln <= 20000 && tolower(sn) ~ /(mito|mt|chrm)/) {
+                    priority = 2
                     print priority ":" sn
                 }
             }' | sort -n | cut -d: -f2 | sort -u)
@@ -65,19 +72,16 @@ detect_mito_contigs() {
         fi
         
         if [[ "$verbose" == "true" ]]; then
-            echo "  No cached header available, performing direct header extraction..."
+            echo "  No cached header available, performing direct header extraction..." >&2
         fi
         
-        # Construct S3 path for AWS Open Data Registry access
-        SRR_PREFIX="${srr:0:6}"
-        S3_PATH="s3://sra-pub-run-odp/sra/$SRR_PREFIX/$srr"
-        
-        # Try S3 path first for header extraction
-        local header_source="$S3_PATH"
+        # sam-dump doesn't read s3:// URLs directly, but when given an SRR accession,
+        # the SRA toolkit automatically fetches from S3/HTTPS into local cache (VDB managed)
+        local header_source="$srr"
         
         # Enhanced streaming header extraction with better timeout and error handling
         # Use --header option with optimized parameters for large datasets
-        candidates=$(timeout 180 sam-dump --header --max-length 100 "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
+        candidates=$(timeout 600 sam-dump --header "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
             {
                 sn=""; ln="";
                 for(i=1;i<=NF;i++){
@@ -85,20 +89,26 @@ detect_mito_contigs() {
                     if($i ~ /^LN:/) ln=substr($i,4);
                 }
                 # Enhanced pattern matching with priority scoring
-                if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|^mitochondrion|^mitochondrial|mito|mitochond|mtdna|^nc_012920|^refseq_mt|^gi\|[0-9]+\|ref\|nc_012920|chrm_|mt_)/ || 
-                   (ln >= 16000 && ln <= 17000) || (ln >= 14000 && ln <= 20000)) {
-                    priority = (ln >= 16000 && ln <= 17000) ? 1 : 2
+                # First check name-based patterns (higher priority)
+                if (tolower(sn) ~ /^(mt|chrm|chrmt|mitochondrion|mitochondrial|mtdna|nc_012920|refseq_mt)$/ || 
+                    tolower(sn) ~ /^gi\|[0-9]+\|ref\|nc_012920/ ||
+                    tolower(sn) ~ /(chrm_|mt_|mitochond)/) {
+                    priority = 1
+                    print priority ":" sn
+                }
+                # Then check length-based patterns for mitochondrial size (14-20kb) with strict name filtering
+                else if (ln >= 14000 && ln <= 20000 && tolower(sn) ~ /(mito|mt|chrm)/) {
+                    priority = 2
                     print priority ":" sn
                 }
             }' | sort -n | cut -d: -f2 | sort -u)
         
-        # Fallback to direct SRR access if S3 fails
+        # Fallback: try again with longer timeout if first attempt failed
         if [[ -z "$candidates" ]]; then
             if [[ "$verbose" == "true" ]]; then
-                echo "  Fallback to direct SRR access for header..."
+                echo "  Retrying header extraction with longer timeout..."
             fi
-            header_source="$srr"
-            candidates=$(timeout 180 sam-dump --header --max-length 100 "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
+            candidates=$(timeout 600 sam-dump --header "$header_source" 2>/dev/null | head -100 | grep '^@SQ' | awk '
                 {
                     sn=""; ln="";
                     for(i=1;i<=NF;i++){
@@ -106,10 +116,20 @@ detect_mito_contigs() {
                         if($i ~ /^LN:/) ln=substr($i,4);
                     }
                     # Enhanced pattern matching with priority scoring
-                    if (tolower(sn) ~ /(^mt$|^chrm$|^chrmt$|^mitochondrion|^mitochondrial|mito|mitochond|mtdna|^nc_012920|^refseq_mt|^gi\|[0-9]+\|ref\|nc_012920|chrm_|mt_)/ || 
-                       (ln >= 16000 && ln <= 17000) || (ln >= 14000 && ln <= 20000)) {
-                        priority = (ln >= 16000 && ln <= 17000) ? 1 : 2
+                    # First check name-based patterns (higher priority)
+                    if (tolower(sn) ~ /^(mt|chrm|chrmt|mitochondrion|mitochondrial|mtdna|nc_012920|refseq_mt)$/ || 
+                        tolower(sn) ~ /^gi\|[0-9]+\|ref\|nc_012920/ ||
+                        tolower(sn) ~ /(chrm_|mt_|mitochond)/) {
+                        priority = 1
                         print priority ":" sn
+                    }
+                    # Then check length-based patterns for mitochondrial size (14-20kb)
+                    else if (ln >= 14000 && ln <= 20000) {
+                        # Additional name check to avoid false positives
+                        if (tolower(sn) ~ /(mito|mt|chrm)/ || length(sn) <= 10) {
+                            priority = 2
+                            print priority ":" sn
+                        }
                     }
                 }' | sort -n | cut -d: -f2 | sort -u)
         fi
@@ -117,13 +137,19 @@ detect_mito_contigs() {
     
     if [[ -z "$candidates" ]]; then
         if [[ "$verbose" == "true" ]]; then
-            echo "  No mitochondrial-like contigs found in header (by name/length)"
+            echo "  No mitochondrial-like contigs found in header (by name/length)" >&2
         fi
         return 1
     fi
     
     if [[ "$verbose" == "true" ]]; then
-        echo "  Found candidate mito contigs: $(echo $candidates | tr '\n' ' ')"
+        echo "  Found candidate mito contigs: $(echo $candidates | tr '\n' ' ')" >&2
+    fi
+    
+    # If verification is not requested, return candidates directly
+    if [[ "$verify_reads" != "true" ]]; then
+        echo "$candidates"
+        return 0
     fi
     
     # For each candidate, count aligned reads to verify it has data
@@ -139,7 +165,7 @@ detect_mito_contigs() {
         # Optimized streaming read count check with better performance
         # Use limited output to avoid downloading large amounts of data
         local count
-        count=$(timeout 180 sam-dump --aligned-region "$contig" --max-length 1000 "$header_source" 2>/dev/null | \
+        count=$(timeout 600 sam-dump --aligned-region "$contig" "$header_source" 2>/dev/null | head -1000 | \
                 awk 'substr($0,1,1)!="@"{c++; if(c>=100) exit} END{print c+0}' | head -1)
         
         if [[ "${count:-0}" -gt 0 ]]; then
@@ -382,10 +408,17 @@ process_one_srr() {
   local MT_REGIONS=()
   
   # First, try to get the actual mitochondrial contig name from header cache
-  if detected_mito_regions=$(detect_mito_contigs "$SRR" true 2>/dev/null); then
-    echo "[${SRR}] DEBUG: Detected mitochondrial contigs from header: $detected_mito_regions"
-    # Convert to array
-    read -ra MT_REGIONS <<< "$detected_mito_regions"
+  echo "[${SRR}] DEBUG: Attempting to detect mitochondrial contigs from header cache..."
+  if detected_mito_regions=$(detect_mito_contigs "$SRR" false false 2>&1); then
+    if [[ -n "$detected_mito_regions" ]]; then
+      echo "[${SRR}] DEBUG: Detected mitochondrial contigs from header: $detected_mito_regions"
+      # Convert to array
+      read -ra MT_REGIONS <<< "$detected_mito_regions"
+    else
+      echo "[${SRR}] DEBUG: detect_mito_contigs returned empty result"
+    fi
+  else
+    echo "[${SRR}] DEBUG: detect_mito_contigs failed with exit code $?"
   fi
   
   # Enhanced fallback list based on research findings
@@ -402,12 +435,13 @@ process_one_srr() {
     echo "[${SRR}] Trying direct streaming sam-dump for mitochondrial regions..."
     echo "[${SRR}] DEBUG: Testing ${#MT_REGIONS[@]} mitochondrial regions: ${MT_REGIONS[*]}"
     
-    # Determine optimal SRA source for streaming
+    # Determine optimal SRA source for streaming with fallback logic
     local sra_source="$SRR"  # Default to direct SRR access for maximum compatibility
+    
     if [[ "$USE_AWS_S3" == "1" ]]; then
-      local srr_prefix="${SRR:0:6}"
-      sra_source="s3://sra-pub-run-odp/sra/$srr_prefix/$SRR"
-      echo "[${SRR}] Using AWS S3 streaming: $sra_source"
+      # sam-dump doesn't read s3:// URLs directly, but when given an SRR accession,
+      # the SRA toolkit automatically fetches from S3/HTTPS into local cache (VDB managed)
+      echo "[${SRR}] Using SRA toolkit with cloud access (auto-fetches from S3 to local cache)"
     elif [[ -f "$SRA_CACHE/$SRR" || -d "$SRA_CACHE/$SRR" ]]; then
       sra_source="$SRA_CACHE/$SRR"
       echo "[${SRR}] Using cached source: $sra_source"
@@ -419,9 +453,18 @@ process_one_srr() {
       echo "[${SRR}] Testing region: $R"
       
       # Direct streaming pipeline: sam-dump → samtools (no intermediate files)
-      if timeout 1800 sam-dump --aligned-region "$R" "$sra_source" 2>"$JOBDIR/sam-dump.err" | \
+      # For large WGS files (50GB+), allow up to 2 hours for mitochondrial extraction
+      echo "[${SRR}] Starting mitochondrial extraction (may take 30-120 minutes for large WGS files)..."
+      echo "[${SRR}] Progress will be monitored - check $JOBDIR/sam-dump.err for details"
+      local start_time=$(date +%s)
+      if timeout 7200 sam-dump --aligned-region "$R" "$sra_source" 2>"$JOBDIR/sam-dump.err" | \
          samtools view -b -F 4 -q "$QUALITY_THRESHOLD" - | \
          samtools sort -@ "$THREADS" -n -m 1G -T "$JOBDIR/sort_${R}" -o "$JOBDIR/mt.name.bam" 2>/dev/null; then
+        
+        # Calculate extraction time
+        local end_time=$(date +%s)
+        local duration=$((end_time - start_time))
+        echo "[${SRR}] Mitochondrial extraction completed in ${duration} seconds ($((duration/60)) minutes)"
         
         # Verify we got mitochondrial reads
         local read_count
@@ -498,9 +541,9 @@ process_one_srr() {
     # Determine optimal SRA source (same logic as sam-dump)
     local sra_source="$SRR"
     if [[ "$USE_AWS_S3" == "1" ]]; then
-      local srr_prefix="${SRR:0:6}"
-      sra_source="s3://sra-pub-run-odp/sra/$srr_prefix/$SRR"
-      echo "[${SRR}] Using AWS S3 streaming for FASTQ"
+      # fasterq-dump doesn't read s3:// URLs directly, but when given an SRR accession,
+      # the SRA toolkit automatically fetches from S3/HTTPS into local cache (VDB managed)
+      echo "[${SRR}] Using SRA toolkit with cloud access for FASTQ (auto-fetches from S3 to local cache)"
     elif [[ -f "$SRA_CACHE/$SRR" || -d "$SRA_CACHE/$SRR" ]]; then
       sra_source="$SRA_CACHE/$SRR"
       echo "[${SRR}] Using cached source for FASTQ"
@@ -514,7 +557,9 @@ process_one_srr() {
     
     # Direct streaming pipeline: fasterq-dump -Z → minimap2 → samtools (no intermediate FASTQ files)
     echo "[${SRR}] Starting streaming FASTQ → alignment pipeline..."
-    if retry "$MAX_RETRIES" timeout 3600 fasterq-dump -Z --threads "$THREADS" "$sra_source" 2>"$JOBDIR/fasterq-dump.err" | \
+    # For large WGS files (50GB+), allow up to 3 hours for FASTQ streaming and alignment
+    echo "[${SRR}] Note: FASTQ streaming may take 60-180 minutes for large WGS files"
+    if retry "$MAX_RETRIES" timeout 10800 fasterq-dump -Z --threads "$THREADS" "$sra_source" 2>"$JOBDIR/fasterq-dump.err" | \
        minimap2 -t "$THREADS" -ax sr --secondary=no -k 19 -w 10 -A 2 -B 4 -O 4,24 -E 2,1 -r 100 -p 0.8 \
        "${REF2}.mmi" - 2>"$JOBDIR/minimap2.err" | \
        samtools view -b -F 4 -q "$QUALITY_THRESHOLD" - | \

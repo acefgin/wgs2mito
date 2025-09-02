@@ -363,4 +363,5 @@ export -f print_header
 export -f print_section
 export -f select_subspecies_reference
 export -f get_mt_region_name
+export -f detect_reference_convention
 export -f initialize_configuration
