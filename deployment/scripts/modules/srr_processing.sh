@@ -389,10 +389,10 @@ process_one_srr() {
     sra_file_size=$(timeout 30 sra-stat --xml "$SRR" 2>/dev/null | grep -o 'size="[0-9]*"' | cut -d'"' -f2 | head -1 || echo "0")
     echo "[${SRR}] DEBUG: Detected SRA size: ${sra_file_size} bytes"
     
-    # If file is small (<2GB), allow prefetch for better performance
-    if [[ "${sra_file_size:-0}" -lt 2147483648 ]]; then
-      echo "[${SRR}] Small file detected - attempting prefetch for better performance"
-      if prefetch_output=$(timeout 300 prefetch -O "$SRA_CACHE" --max-size 2G "$SRR" 2>&1); then
+    # If file is manageable size (<150GB), allow prefetch for better performance
+    if [[ "${sra_file_size:-0}" -lt 161061273600 ]]; then
+      echo "[${SRR}] Manageable file size detected - attempting prefetch for better performance"
+      if prefetch_output=$(timeout 1800 prefetch -O "$SRA_CACHE" --max-size 150G "$SRR" 2>&1); then
         echo "[${SRR}] Prefetch completed successfully"
         use_streaming=false
       else
