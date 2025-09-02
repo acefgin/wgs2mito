@@ -440,8 +440,64 @@ process_one_srr() {
                 "chrM_" "MT_" "Mitochondrion" "MITOCHONDRION")
   fi
   
-  # Direct streaming sam-dump approach (research-optimized)
-  if [[ "$FAST_PATH_ONLY" != "1" || "$is_aligned" == "aligned" ]]; then
+  # S3 Direct Download attempt (if available)
+  local s3_download_success=false
+  if [[ -n "${SRR_S3_URLS[$SRR]:-}" ]]; then
+    echo "[${SRR}] S3 URLs available - attempting direct download..."
+    local temp_s3_file="$JOBDIR/s3_download"  # Extension will be determined by file type
+    
+    if download_s3_alignment "$SRR" "$temp_s3_file" "${SRR_S3_URLS[$SRR]}"; then
+      echo "[${SRR}] S3 direct download successful - processing alignment file..."
+      s3_download_success=true
+      
+      # Process the downloaded alignment file for mitochondrial sequences
+      # Extract mitochondrial reads from the complete alignment file
+      local mito_extracted=false
+      for R in "${MT_REGIONS[@]}"; do
+        echo "[${SRR}] Testing mitochondrial region '$R' in downloaded alignment file..."
+        
+        # Check if region exists and has reads (works for BAM, CRAM, SAM)
+        local read_count=0
+        if command -v samtools >/dev/null 2>&1; then
+          read_count=$(samtools view -c "$temp_s3_file" "$R" 2>/dev/null || echo "0")
+        fi
+        
+        if [[ "$read_count" -gt 0 ]]; then
+          echo "[${SRR}] Found $read_count mitochondrial reads for region '$R' - extracting..."
+          
+          # Extract and sort mitochondrial reads (samtools handles BAM/CRAM/SAM automatically)
+          if samtools view -b "$temp_s3_file" "$R" 2>/dev/null | \
+             samtools view -b -F 4 -q "$QUALITY_THRESHOLD" - | \
+             samtools sort -@ "$THREADS" -n -m 1G -T "$JOBDIR/sort_s3_${R}" -o "$JOBDIR/mt.name.bam" 2>/dev/null; then
+            
+            if [[ -s "$JOBDIR/mt.name.bam" ]]; then
+              MT_HIT="$R"
+              mito_extracted=true
+              echo "[${SRR}] ✓ Successfully extracted mitochondrial reads from S3 alignment file using region '$R'"
+              break
+            fi
+          fi
+        fi
+      done
+      
+      # Clean up the temporary S3 alignment file
+      rm -f "$temp_s3_file"
+      
+      if [[ "$mito_extracted" == "true" ]]; then
+        echo "[${SRR}] S3 direct download and mitochondrial extraction complete!"
+        # Skip to post-processing
+        s3_download_success=true
+      else
+        echo "[${SRR}] S3 alignment file downloaded but no mitochondrial reads found - falling back to sam-dump"
+        s3_download_success=false
+      fi
+    else
+      echo "[${SRR}] S3 direct download failed - falling back to sam-dump streaming"
+    fi
+  fi
+
+  # Direct streaming sam-dump approach (research-optimized) - only if S3 download failed
+  if [[ "$s3_download_success" == "false" && ("$FAST_PATH_ONLY" != "1" || "$is_aligned" == "aligned") ]]; then
     echo "[${SRR}] Trying direct streaming sam-dump for mitochondrial regions..."
 
     echo "[${SRR}] DEBUG: Testing ${#MT_REGIONS[@]} mitochondrial regions: ${MT_REGIONS[*]}"
