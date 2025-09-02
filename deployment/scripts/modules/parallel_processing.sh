@@ -381,6 +381,345 @@ process_srr_batch() {
     fi
 }
 
+# Enhanced unified parallel processing function for mixed job types
+process_srr_batch_unified() {
+    local aligned_array_name="$1"      # "ALIGNED_SRRS"
+    local nonaligned_array_name="$2"   # "NONALIGNED_SRRS"
+    local process_nonaligned="$3"      # true/false
+    
+    # Get array references
+    local -n aligned_array=$aligned_array_name
+    local -n nonaligned_array=$nonaligned_array_name
+    
+    local aligned_count=${#aligned_array[@]}
+    local nonaligned_count=0
+    
+    if [[ "$process_nonaligned" == "true" ]]; then
+        nonaligned_count=${#nonaligned_array[@]}
+    fi
+    
+    local total_count=$((aligned_count + nonaligned_count))
+    
+    if [[ $total_count -eq 0 ]]; then
+        echo "No SRRs to process in unified mode"
+        return 0
+    fi
+    
+    # Calculate optimal resource allocation
+    local total_cores
+    total_cores=$(nproc)
+    
+    # Reserve 2 cores for system operations, distribute the rest
+    local available_cores=$((total_cores > 2 ? total_cores - 2 : total_cores))
+    local optimal_jobs=$((available_cores / THREADS_PER_JOB))
+    [[ $optimal_jobs -lt 1 ]] && optimal_jobs=1
+    
+    # Use the smaller of configured PARALLEL_JOBS or calculated optimal
+    local actual_jobs
+    actual_jobs=$([[ $PARALLEL_JOBS -lt $optimal_jobs ]] && echo "$PARALLEL_JOBS" || echo "$optimal_jobs")
+    
+    echo -e "${CYAN}${GEAR_SYMBOL}${NC} Unified Resource Allocation:"
+    echo -e "  ${CYAN}Total cores:${NC} $total_cores ${GRAY}(reserving 2 for system)${NC}"
+    echo -e "  ${CYAN}Available cores:${NC} $available_cores"
+    echo -e "  ${CYAN}Threads per job:${NC} $THREADS_PER_JOB"
+    echo -e "  ${CYAN}Parallel jobs:${NC} $actual_jobs"
+    echo -e "  ${CYAN}Total SRRs:${NC} $total_count ${GRAY}(${aligned_count} aligned + ${nonaligned_count} non-aligned)${NC}"
+    echo ""
+    
+    if [[ "$ENABLE_PARALLEL" == "true" ]]; then
+        # Initialize parallel processing counters
+        initialize_parallel_counters
+        
+        # Create unified job file combining both types
+        local unified_job_file="$TMPDIR/unified_jobs.txt"
+        rm -f "$unified_job_file"
+        
+        local job_id=1
+        
+        # Add aligned jobs first (they're typically faster)
+        for ((i=0; i<aligned_count; i++)); do
+            echo "${aligned_array[$i]} aligned $job_id" >> "$unified_job_file"
+            ((job_id++))
+        done
+        
+        # Add non-aligned jobs
+        if [[ "$process_nonaligned" == "true" ]]; then
+            for ((i=0; i<nonaligned_count; i++)); do
+                echo "${nonaligned_array[$i]} nonaligned $job_id" >> "$unified_job_file"
+                ((job_id++))
+            done
+        fi
+        
+        # Run unified parallel processing
+        echo -e "${BLUE}${INFO_SYMBOL}${NC} Starting unified parallel processing of mixed SRR types..."
+        
+        # Choose between GNU parallel and xargs based on availability
+        if command -v parallel >/dev/null 2>&1; then
+            echo "[parallel] Using GNU parallel for optimal unified job dispatch"
+            # Start parallel processing in background with container-safe options
+            PARALLEL_SHELL=/bin/bash \
+            parallel --jobs "$actual_jobs" --colsep ' ' --joblog "$TMPDIR/parallel_unified.log" \
+                --no-notice \
+                'process_srr_parallel {}' :::: "$unified_job_file" </dev/null &
+            local parallel_pid=$!
+        else
+            echo "[parallel] GNU parallel not found; using xargs -P $actual_jobs for unified processing"
+            # Fallback to xargs with container-safe options
+            xargs -a "$unified_job_file" -n1 -P "$actual_jobs" -I{} \
+                bash -c 'set -a; process_srr_parallel {} > "$TMPDIR/{}_$$.log" 2>&1' </dev/null &
+            local parallel_pid=$!
+        fi
+        
+        # Show enhanced progress monitoring for mixed types
+        show_unified_progress "$total_count" "$aligned_count" "$nonaligned_count" "$parallel_pid" "aligned_array" "nonaligned_array"
+        
+        # Wait for completion and check result
+        wait "$parallel_pid"
+        local parallel_exit_code=$?
+        
+        if [[ $parallel_exit_code -eq 0 ]]; then
+            echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Unified parallel processing completed successfully"
+        else
+            echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Some SRRs failed during unified parallel processing (exit code: $parallel_exit_code)"
+        fi
+        
+        # Read back counters and update global variables
+        local new_successful=$(cat "$TMPDIR/.successful_counter" 2>/dev/null || echo "0")
+        local new_failed=$(cat "$TMPDIR/.failed_counter" 2>/dev/null || echo "0")
+        local new_processed=$(cat "$TMPDIR/.processed_counter" 2>/dev/null || echo "0")
+        
+        # Update global counters
+        SUCCESSFUL=$((SUCCESSFUL + new_successful))
+        FAILED=$((FAILED + new_failed))
+        TOTAL_PROCESSED=$((TOTAL_PROCESSED + new_processed))
+        
+        # Read back arrays (append to existing)
+        if [[ -f "$TMPDIR/.successful_srrs_array" ]]; then
+            mapfile -t new_successful_srrs < "$TMPDIR/.successful_srrs_array"
+            SUCCESSFUL_SRRS+=("${new_successful_srrs[@]}")
+        fi
+        if [[ -f "$TMPDIR/.failed_srrs_array" ]]; then
+            mapfile -t new_failed_srrs < "$TMPDIR/.failed_srrs_array"
+            FAILED_SRRS+=("${new_failed_srrs[@]}")
+        fi
+        
+        # Clean up counter files
+        rm -f "$TMPDIR/.successful_counter" "$TMPDIR/.failed_counter" "$TMPDIR/.processed_counter"
+        rm -f "$TMPDIR/.successful_srrs_array" "$TMPDIR/.failed_srrs_array"
+        rm -f "$unified_job_file"
+        
+        return $parallel_exit_code
+    else
+        # Fallback to sequential processing for both types
+        echo "Using sequential processing for unified batch..."
+        
+        local processed_count=0
+        
+        # Process aligned SRRs first
+        for SRR in "${aligned_array[@]}"; do
+            ((TOTAL_PROCESSED++))
+            ((processed_count++))
+            echo -e "\n${BG_BLUE}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(aligned ${processed_count}/${total_count})${NC}"
+            process_aligned_srr "$SRR" "$processed_count"
+            echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED} processed - ${SUCCESSFUL} successful, ${FAILED} failed"
+        done
+        
+        # Process non-aligned SRRs if permitted
+        if [[ "$process_nonaligned" == "true" ]]; then
+            for SRR in "${nonaligned_array[@]}"; do
+                ((TOTAL_PROCESSED++))
+                ((processed_count++))
+                echo -e "\n${BG_YELLOW}${WHITE} PROCESSING ${NC} ${BOLD}$SRR${NC} ${GRAY}(non-aligned ${processed_count}/${total_count})${NC}"
+                process_nonaligned_srr "$SRR" "$processed_count"
+                echo -e "  ${BLUE}Progress:${NC} ${TOTAL_PROCESSED} processed - ${SUCCESSFUL} successful, ${FAILED} failed"
+            done
+        fi
+        
+        return 0
+    fi
+}
+
+# Enhanced progress monitoring for unified processing with mixed job types
+show_unified_progress() {
+    local total_jobs="$1"
+    local aligned_count="$2"
+    local nonaligned_count="$3"
+    local background_pid="$4"
+    
+    # Get array references from parent scope for job type classification
+    local -n aligned_array_ref="$5"
+    local -n nonaligned_array_ref="$6"
+    
+    local progress_header="${CYAN}Unified Parallel Processing Progress${NC}"
+    local start_time=$(date +%s)
+    
+    echo -e "\n${progress_header}"
+    echo -e "${GRAY}$(printf '%.60s' "$(printf '%*s' 60 '' | tr ' ' '-')")${NC}"
+    echo -e "${GRAY}Processing ${aligned_count} aligned + ${nonaligned_count} non-aligned SRRs simultaneously${NC}"
+    echo ""
+    
+    # Monitor parallel execution with type tracking
+    local last_completed=0
+    local dots_count=0
+    
+    while kill -0 "$background_pid" 2>/dev/null; do
+        local completed=$(find "$TMPDIR" -name "job_*_success.log" -type f 2>/dev/null | wc -l)
+        local failed=$(find "$TMPDIR" -name "job_*_error.log" -type f -exec grep -l "FAILED:" {} \; 2>/dev/null | wc -l)
+        local active=$((total_jobs - completed - failed))
+        
+        # Count job types in progress
+        local aligned_active=0
+        local nonaligned_active=0
+        local aligned_completed=0
+        local nonaligned_completed=0
+        
+        # Count active jobs by type
+        local active_jobs=$(find "$TMPDIR" -name "job_*_status.txt" -type f -exec grep -l "STATUS=processing" {} \; 2>/dev/null)
+        if [[ -n "$active_jobs" ]]; then
+            while read -r status_file; do
+                if [[ -f "$status_file" ]]; then
+                    local srr=$(grep "^SRR=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    # Check if this SRR is in aligned or nonaligned category
+                    if printf '%s\n' "${aligned_array_ref[@]}" | grep -q "^$srr$" 2>/dev/null; then
+                        ((aligned_active++))
+                    else
+                        ((nonaligned_active++))
+                    fi
+                fi
+            done <<< "$active_jobs"
+        fi
+        
+        # Count completed jobs by type from success logs
+        local success_logs=$(find "$TMPDIR" -name "job_*_success.log" -type f 2>/dev/null)
+        if [[ -n "$success_logs" ]]; then
+            while read -r log_file; do
+                if [[ -f "$log_file" ]]; then
+                    local srr=$(grep "SUCCESS:" "$log_file" 2>/dev/null | sed 's/.*SUCCESS: \([^ ]*\).*/\1/')
+                    if [[ -n "$srr" ]]; then
+                        if printf '%s\n' "${aligned_array_ref[@]}" | grep -q "^$srr$" 2>/dev/null; then
+                            ((aligned_completed++))
+                        else
+                            ((nonaligned_completed++))
+                        fi
+                    fi
+                fi
+            done <<< "$success_logs"
+        fi
+        
+        local elapsed=$(($(date +%s) - start_time))
+        local mins=$((elapsed / 60))
+        local secs=$((elapsed % 60))
+        
+        # Update progress display with type breakdown
+        dots_count=$(((dots_count + 1) % 4))
+        local dots=$(printf "%.*s" $dots_count "...")
+        
+        if [[ "$USE_COLORS" == "true" ]]; then
+            printf "\r${CLEAR_LINE}${BLUE}Status:${NC} ${GREEN}✓ $completed${NC} | ${RED}✗ $failed${NC} | ${YELLOW}⟳ $active${NC} active | ${GRAY}Time: ${mins}m ${secs}s${NC} $dots"
+            if [[ $active -gt 0 ]]; then
+                printf "\n${GRAY}  Active: ${CYAN}${aligned_active} aligned${NC} + ${YELLOW}${nonaligned_active} non-aligned${NC}"
+            fi
+            if [[ $completed -gt 0 ]]; then
+                printf "\n${GRAY}  Done: ${CYAN}${aligned_completed} aligned${NC} + ${YELLOW}${nonaligned_completed} non-aligned${NC}"
+            fi
+        else
+            printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s $dots"
+            if [[ $active -gt 0 ]]; then
+                printf "\n  Active: $aligned_active aligned + $nonaligned_active non-aligned"
+            fi
+        fi
+        
+        # Show active job details for mixed types
+        if [[ -n "$active_jobs" ]] && [[ $active -gt 0 ]]; then
+            printf "\n"
+            echo "$active_jobs" | while read -r status_file; do
+                if [[ -f "$status_file" ]]; then
+                    local file_mod_time=$(stat -c %Y "$status_file" 2>/dev/null || echo "0")
+                    local current_time=$(date +%s)
+                    local file_age=$((current_time - file_mod_time))
+                    local is_fresh=$([[ $file_age -le 10 ]] && echo "true" || echo "false")
+                    
+                    local job_id=$(grep "^JOB_ID=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local srr=$(grep "^SRR=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local current_file=$(grep "^CURRENT_FILE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local current_size=$(grep "^CURRENT_SIZE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local step=$(grep "^STEP=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    
+                    # Determine job type
+                    local job_type="unknown"
+                    if printf '%s\n' "${aligned_array_ref[@]}" | grep -q "^$srr$" 2>/dev/null; then
+                        job_type="aligned"
+                    else
+                        job_type="nonaligned"
+                    fi
+                    
+                    if [[ -n "$job_id" && -n "$srr" ]]; then
+                        if [[ -n "$current_file" && "$current_file" != "waiting..." ]]; then
+                            if [[ "$is_fresh" == "true" ]]; then
+                                if [[ "$USE_COLORS" == "true" ]]; then
+                                    if [[ "$job_type" == "aligned" ]]; then
+                                        echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${CYAN}[$job_type]${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                                    else
+                                        echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${YELLOW}[$job_type]${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                                    fi
+                                else
+                                    echo "  Job $job_id: $srr [$job_type] -> $step -> $current_file ($current_size)"
+                                fi
+                            else
+                                if [[ "$USE_COLORS" == "true" ]]; then
+                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${GRAY}[$job_type]${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GRAY}$current_size [${file_age}s ago]${NC})"
+                                else
+                                    echo "  Job $job_id: $srr [$job_type] -> $step -> $current_file ($current_size [${file_age}s ago])"
+                                fi
+                            fi
+                        else
+                            if [[ "$USE_COLORS" == "true" ]]; then
+                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${GRAY}[$job_type]${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}starting...${NC}"
+                            else
+                                echo "  Job $job_id: $srr [$job_type] -> $step -> starting..."
+                            fi
+                        fi
+                    fi
+                fi
+            done
+        fi
+        
+        # Show recent activity from job logs
+        if [[ $completed -gt $last_completed ]]; then
+            printf "\n"
+            local recent_logs=$(find "$TMPDIR" -name "job_*_success.log" -type f -newer "$TMPDIR/.progress_marker" 2>/dev/null || find "$TMPDIR" -name "job_*_success.log" -type f -mmin -1 2>/dev/null)
+            if [[ -n "$recent_logs" ]]; then
+                echo "$recent_logs" | while read -r log_file; do
+                    if [[ -f "$log_file" ]]; then
+                        local job_info=$(grep "SUCCESS:" "$log_file" 2>/dev/null | tail -1)
+                        if [[ -n "$job_info" ]]; then
+                            echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} $job_info"
+                        fi
+                    fi
+                done
+            fi
+            last_completed=$completed
+        fi
+        
+        sleep 2
+    done
+    
+    # Final status with type breakdown
+    local final_completed=$(find "$TMPDIR" -name "job_*_success.log" -type f 2>/dev/null | wc -l)
+    local final_failed=$(find "$TMPDIR" -name "job_*_error.log" -type f -exec grep -l "FAILED:" {} \; 2>/dev/null | wc -l)
+    local final_elapsed=$(($(date +%s) - start_time))
+    local final_mins=$((final_elapsed / 60))
+    local final_secs=$((final_elapsed % 60))
+    
+    printf "\r${CLEAR_LINE}"
+    echo -e "${BOLD}Final Unified Results:${NC} ${GREEN}✓ $final_completed${NC} completed, ${RED}✗ $final_failed${NC} failed"
+    echo -e "${GRAY}Total processing time: ${final_mins}m ${final_secs}s${NC}"
+    echo ""
+    
+    # Update progress marker for next time
+    touch "$TMPDIR/.progress_marker" 2>/dev/null || true
+}
+
 # Export functions for parallel processing
 export -f process_srr_parallel
 export -f show_parallel_progress
@@ -388,3 +727,5 @@ export -f initialize_parallel_counters
 export -f process_srrs_in_parallel
 export -f process_srrs_sequentially
 export -f process_srr_batch
+export -f process_srr_batch_unified
+export -f show_unified_progress
