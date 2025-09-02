@@ -89,7 +89,7 @@ alias mito-status='docker ps | grep mito-pipeline'
 # Stop all mito pipeline containers
 alias mito-stop='docker stop $(docker ps -q --filter "ancestor=mito-pipeline-aws")'
 
-# Show results directory
+# Show results directory (mounted at /mnt/data/results on host)
 alias mito-results='ls -la /mnt/data/results/'
 
 # Show FASTA files
@@ -98,10 +98,10 @@ alias mito-fasta='ls -la /mnt/data/results/mito_fasta/'
 # Show BAM files
 alias mito-bam='ls -la /mnt/data/results/bam/'
 
-# Show SRA cache
+# Show SRA cache (stored under host /mnt/data/results)
 alias mito-cache='ls -la /mnt/data/results/sra_cache/'
 
-# Show temp files
+# Show temp files (stored under host /mnt/data/results)
 alias mito-temp='ls -la /mnt/data/results/temp/'
 
 # Show VCF files (variant calling results)
@@ -113,9 +113,10 @@ alias mito-qc='ls -la /mnt/data/results/qc/'
 # Show processing logs
 alias mito-logs-dir='ls -la /mnt/data/results/logs/'
 
-# Clean up results directory
+# Clean up results directory (host /mnt/data/results, container /pipeline/results)
 alias mito-clean='function _mito_clean() {
-    echo "WARNING: This will delete ALL files in /mnt/data/results/"
+    echo "WARNING: This will delete ALL files in /mnt/data/results/ (host) / /pipeline/results/ (container)"
+    echo "This includes all pipeline outputs, cache files, and temporary files."
     echo "Are you sure? (y/N):"
     read -r response
     if [[ "$response" =~ ^[Yy]$ ]]; then
@@ -141,7 +142,7 @@ alias mito-update-scripts='docker build --no-cache --target stage-1 -t mito-pipe
 alias mito-run-stream='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -159,7 +160,7 @@ alias mito-run-stream='docker run -d \
 alias mito-run-variants='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=4 \
     -e THREADS_PER_JOB=6 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -178,7 +179,7 @@ alias mito-run-variants='docker run -d \
 alias mito-run-legacy='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=4 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -255,7 +256,7 @@ alias mito-run-debug='docker run -it --rm \
 alias mito-run-cached='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -441,6 +442,7 @@ echo "  • AWS S3 optimization: Direct access to SRA Open Data Registry (USE_AW
 echo "  • GATK-style variant calling: Enhanced mitochondrial variant detection"
 echo "  • Quality filtering: Configurable mapping quality thresholds"
 echo "  • Reference mounting: $(pwd)/reference mounted to /pipeline/reference"
+echo "  • Results mounting: /mnt/data/results mounted to /pipeline/results (all cache/temp files stored here)"
 echo "  • Retry logic: 3 attempts with exponential backoff"
 echo "  • Disk monitoring: 30GB minimum free space by default"
 echo "  • Robust workers: Per-job temp directories with cleanup"
