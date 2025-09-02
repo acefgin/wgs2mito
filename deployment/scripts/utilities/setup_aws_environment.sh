@@ -439,25 +439,147 @@ install_miniforge() {
     fi
 }
 
-# Function to create bioinformatics environment
+# Function to install Docker
+install_docker() {
+    print_section "DOCKER INSTALLATION"
+    
+    if command -v docker >/dev/null 2>&1; then
+        log_success "Docker already installed"
+        return 0
+    fi
+    
+    log_info "Installing Docker..."
+    
+    case "$PACKAGE_MANAGER" in
+        "yum")
+            # Amazon Linux 2
+            sudo yum update -y
+            sudo yum install -y docker
+            sudo systemctl start docker
+            sudo systemctl enable docker
+            sudo usermod -a -G docker ec2-user
+            ;;
+        "dnf")
+            # Rocky Linux / CentOS
+            sudo dnf config-manager --add-repo=https://download.docker.com/linux/centos/docker-ce.repo
+            sudo dnf install -y docker-ce docker-ce-cli containerd.io
+            sudo systemctl start docker
+            sudo systemctl enable docker
+            sudo usermod -a -G docker $USER
+            ;;
+        "apt")
+            # Ubuntu
+            sudo apt-get update
+            sudo apt-get install -y apt-transport-https ca-certificates curl gnupg lsb-release
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+            echo "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+            sudo apt-get update
+            sudo apt-get install -y docker-ce docker-ce-cli containerd.io
+            sudo systemctl start docker
+            sudo systemctl enable docker
+            sudo usermod -a -G docker $USER
+            ;;
+    esac
+    
+    # Verify Docker installation
+    if command -v docker >/dev/null 2>&1; then
+        log_success "Docker installed successfully"
+        local docker_version=$(docker --version)
+        log_info "Docker version: $docker_version"
+    else
+        log_error "Docker installation failed"
+        exit 1
+    fi
+}
+
+# Function to setup Docker environment and build pipeline container
+setup_docker_pipeline() {
+    print_section "DOCKER PIPELINE SETUP"
+    
+    log_info "Setting up Docker pipeline environment..."
+    
+    # Create results directory with proper permissions
+    sudo mkdir -p /mnt/data/results
+    sudo chmod 777 /mnt/data/results
+    log_success "Created results directory: /mnt/data/results"
+    
+    # Clone or setup pipeline repository
+    if [[ ! -d "$PIPELINE_DIR" ]]; then
+        log_info "Setting up pipeline directory: $PIPELINE_DIR"
+        mkdir -p "$PIPELINE_DIR"
+    fi
+    
+    # Create Docker setup script
+    cat > "$PIPELINE_DIR/setup_docker_pipeline.sh" << 'EOF'
+#!/bin/bash
+# Docker Pipeline Setup Script
+
+set -euo pipefail
+
+PIPELINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+echo "Setting up Docker pipeline in: $PIPELINE_DIR"
+
+# Check if we have the pipeline code
+if [[ ! -f "$PIPELINE_DIR/../deployment/docker/Dockerfile" ]]; then
+    echo "Error: Pipeline Dockerfile not found"
+    echo "Please ensure the full rodent_mt_seq repository is available"
+    echo "Expected location: $PIPELINE_DIR/../deployment/docker/Dockerfile"
+    exit 1
+fi
+
+# Build the Docker container
+echo "Building mito-pipeline-aws container..."
+cd "$PIPELINE_DIR/../deployment"
+docker build -t mito-pipeline-aws -f docker/Dockerfile .
+
+echo "Docker pipeline setup completed successfully!"
+EOF
+    chmod +x "$PIPELINE_DIR/setup_docker_pipeline.sh"
+    
+    # Load mito-aliases if available
+    if [[ -f "$PIPELINE_DIR/../deployment/docker/mito-aliases.sh" ]]; then
+        cp "$PIPELINE_DIR/../deployment/docker/mito-aliases.sh" "$PIPELINE_DIR/"
+        log_success "Copied mito-aliases.sh to pipeline directory"
+        
+        # Add aliases to bashrc
+        cat >> ~/.bashrc << 'EOF'
+
+# Mitochondrial Pipeline Docker Aliases
+if [[ -f "$HOME/mitochondrial-pipeline/mito-aliases.sh" ]]; then
+    source "$HOME/mitochondrial-pipeline/mito-aliases.sh"
+    echo "Mitochondrial pipeline aliases loaded"
+    echo "Available commands: mito-run-cached, mito-run, mito-interactive, mito-logs, etc."
+fi
+EOF
+        log_success "Added pipeline aliases to ~/.bashrc"
+    else
+        log_warning "mito-aliases.sh not found - you'll need to copy it manually"
+    fi
+    
+    log_success "Docker pipeline environment configured"
+}
+
+# Function to create bioinformatics environment (fallback option)
 create_bio_environment() {
-    print_section "BIOINFORMATICS ENVIRONMENT SETUP"
+    print_section "BIOINFORMATICS ENVIRONMENT SETUP (FALLBACK)"
+    
+    log_info "Setting up fallback conda environment for development/testing..."
     
     # Source conda
     if [[ -f "$CONDA_DIR/etc/profile.d/conda.sh" ]]; then
         source "$CONDA_DIR/etc/profile.d/conda.sh"
     else
-        log_error "Conda not found, please install Miniforge first"
-        exit 1
+        log_warning "Conda not found, skipping fallback environment"
+        return 0
     fi
     
-    local env_name="mito_pipeline"
+    local env_name="mito_pipeline_fallback"
     
     # Check if environment exists
     if conda env list | grep -q "$env_name"; then
-        log_success "Environment '$env_name' already exists"
+        log_success "Fallback environment '$env_name' already exists"
     else
-        log_info "Creating bioinformatics environment: $env_name"
+        log_info "Creating fallback bioinformatics environment: $env_name"
         
         # Create environment with all required tools
         conda create -n "$env_name" -y \
@@ -465,86 +587,65 @@ create_bio_environment() {
             samtools bcftools bwa minimap2 sra-tools \
             parallel awscli python=3.9
         
-        log_success "Bioinformatics environment created"
-    fi
-    
-    # Activate environment and verify tools
-    conda activate "$env_name"
-    
-    log_info "Verifying tool installation..."
-    local tools=("samtools" "bcftools" "bwa" "minimap2" "sam-dump" "fasterq-dump" "parallel" "aws")
-    local missing_tools=()
-    
-    for tool in "${tools[@]}"; do
-        if command -v "$tool" >/dev/null 2>&1; then
-            local version=$($tool --version 2>/dev/null | head -1 || echo "unknown")
-            log_success "$tool: $version"
-        else
-            missing_tools+=("$tool")
-            log_warning "$tool: not found"
-        fi
-    done
-    
-    if [[ ${#missing_tools[@]} -gt 0 ]]; then
-        log_warning "Missing tools: ${missing_tools[*]}"
-        log_info "You may need to install these manually"
-    else
-        log_success "All bioinformatics tools verified"
+        log_success "Fallback bioinformatics environment created"
     fi
     
     # Setup environment activation script
-    cat > ~/.mito_pipeline_env << 'EOF'
+    cat > ~/.mito_pipeline_fallback_env << 'EOF'
 #!/bin/bash
-# Activate mitochondrial pipeline environment
+# Activate mitochondrial pipeline fallback environment
 if [[ -f "$HOME/miniforge3/etc/profile.d/conda.sh" ]]; then
     source "$HOME/miniforge3/etc/profile.d/conda.sh"
-    conda activate mito_pipeline
-    echo "Mitochondrial pipeline environment activated"
+    conda activate mito_pipeline_fallback
+    echo "Mitochondrial pipeline fallback environment activated"
     echo "Available tools: samtools, bcftools, bwa, minimap2, sra-tools, parallel"
+    echo "Note: This is a fallback environment. The recommended approach is to use Docker containers."
 else
     echo "Error: Conda not found"
 fi
 EOF
-    chmod +x ~/.mito_pipeline_env
+    chmod +x ~/.mito_pipeline_fallback_env
     
-    log_success "Environment setup script created: ~/.mito_pipeline_env"
+    log_success "Fallback environment setup script created: ~/.mito_pipeline_fallback_env"
 }
 
-# Function to configure SRA tools
+# Function to configure SRA tools for Docker environment
 configure_sra_tools() {
     print_section "SRA TOOLS CONFIGURATION"
     
-    log_info "Configuring SRA tools for optimal AWS performance..."
+    log_info "Configuring SRA tools for Docker-based AWS pipeline..."
     
-    # Configure vdb-config for AWS optimization
-    if command -v vdb-config >/dev/null 2>&1; then
-        # Set temporary cache location (will be cleaned up automatically)
-        vdb-config --set /repository/user/main/public/root="/tmp/sra-cache" >/dev/null 2>&1 || true
-        
-        # Optimize for AWS S3 access
-        vdb-config --set /http/timeout/read=300 >/dev/null 2>&1 || true
-        vdb-config --set /http/timeout/write=300 >/dev/null 2>&1 || true
-        
-        log_success "SRA tools configured for AWS optimization"
-    else
-        log_warning "vdb-config not found, SRA tools may not be optimally configured"
-    fi
+    # Create SRA configuration for host system (used by Docker containers)
+    mkdir -p ~/.ncbi
+    cat > ~/.ncbi/user-settings.mkfg << 'EOF'
+# SRA Configuration for Docker-based Pipeline
+/repository/user/main/public/cache-enabled = "false"
+/repository/user/main/public/disabled = "true"
+/repository/user/main/public/root = "/tmp/sra-cache"
+EOF
+    
+    log_success "SRA configuration created for Docker environment"
     
     # Set environment variables for AWS optimization
     cat >> ~/.bashrc << 'EOF'
 
-# AWS SRA Optimization Environment Variables
+# AWS SRA Optimization Environment Variables (Docker Pipeline)
 export AWS_MAX_ATTEMPTS=3
 export AWS_RETRY_MODE=adaptive
 export NCBI_VDB_NET_TIMEOUT=300
 export NCBI_VDB_NET_READ_TIMEOUT=300
 export NCBI_VDB_NET_WRITE_TIMEOUT=300
+
+# Docker-specific SRA settings
 export SRA_DISABLE_CACHE=1
 export NCBI_SETTINGS=""
 export VDB_CONFIG_NO_USER_SETTINGS=1
+
+# Pipeline storage configuration
+export FAST_STORAGE_PATH="/mnt/data/results"
 EOF
     
-    log_success "SRA environment variables configured"
+    log_success "SRA environment variables configured for Docker pipeline"
 }
 
 # Function to setup CloudWatch monitoring
@@ -626,71 +727,174 @@ EOF
     fi
 }
 
-# Function to create pipeline directory and download scripts
+# Function to create pipeline directory and setup Docker environment
 setup_pipeline_directory() {
     print_section "PIPELINE DIRECTORY SETUP"
     
     log_info "Creating pipeline directory: $PIPELINE_DIR"
     mkdir -p "$PIPELINE_DIR"
+    mkdir -p "$PIPELINE_DIR/data"
+    mkdir -p "$PIPELINE_DIR/reference"
     
-    # If seqGet_aws.sh exists in current directory, copy it
-    if [[ -f "seqGet_aws.sh" ]]; then
-        cp "seqGet_aws.sh" "$PIPELINE_DIR/"
-        chmod +x "$PIPELINE_DIR/seqGet_aws.sh"
-        log_success "seqGet_aws.sh copied to pipeline directory"
-    else
-        log_warning "seqGet_aws.sh not found in current directory"
-        log_info "You'll need to copy your pipeline scripts manually to $PIPELINE_DIR"
-    fi
-    
-    # Create sample files and documentation
+    # Create comprehensive documentation
     cat > "$PIPELINE_DIR/README.md" << 'EOF'
-# AWS-Optimized Mitochondrial Pipeline
+# AWS-Optimized Mitochondrial Pipeline (Docker-Based)
 
-This directory contains the AWS-optimized mitochondrial consensus pipeline.
+This directory contains the Docker-based AWS-optimized mitochondrial consensus pipeline.
 
 ## Quick Start
 
-1. Activate the environment:
+1. Load pipeline aliases:
    ```bash
-   source ~/.mito_pipeline_env
+   source ~/mitochondrial-pipeline/mito-aliases.sh
    ```
 
-2. Prepare your SRR list:
+2. Prepare your data:
    ```bash
-   echo "SRR13735263" > srr_list.txt
-   echo "SRR13735264" >> srr_list.txt
+   cd ~/mitochondrial-pipeline
+   echo "SRR13735263" > data/accession_lst.txt
+   echo "SRR13735264" >> data/accession_lst.txt
    ```
 
-3. Run the pipeline:
+3. Run the cached pipeline:
    ```bash
-   ./seqGet_aws.sh srr_list.txt
+   mito-run-cached
    ```
 
-## Files
+4. Monitor progress:
+   ```bash
+   mito-logs
+   ```
 
-- `seqGet_aws.sh` - Main AWS-optimized pipeline script
-- `srr_list.txt` - List of SRR accessions to process
-- `reference_mt.fasta` - Mitochondrial reference genome
-- `mito_results/` - Output directory (created automatically)
+5. Check results:
+   ```bash
+   mito-fasta
+   ls -la /mnt/data/results/
+   ```
+
+## Available Commands
+
+- `mito-run-cached` - Full SRA caching enabled (best for repeated runs)
+- `mito-run` - Standard processing with streaming
+- `mito-run-fast` - Maximum streaming performance
+- `mito-interactive` - Interactive container mode
+- `mito-logs` - View container logs
+- `mito-status` - Check running containers
+- `mito-stop` - Stop all pipeline containers
+
+## Directory Structure
+
+- `data/` - Input SRR lists and reference files
+- `reference/` - Reference genome files
+- `/mnt/data/results/` - Pipeline outputs (mounted volume)
+- `mito-aliases.sh` - Container command aliases
 
 ## Environment
 
-The pipeline is configured to use the `mito_pipeline` conda environment
-with all required bioinformatics tools.
+The pipeline uses Docker containers with all bioinformatics tools pre-installed.
+No local conda environment setup required.
+
+## Performance Tips
+
+- Use `mito-run-cached` for repeated processing of the same accessions
+- Use `mito-run-fast` for one-time processing with minimal storage
+- Monitor disk space in `/mnt/data/results/`
+- Use `mito-stop` to clean up containers when done
 
 For more information, see the AWS deployment documentation.
 EOF
     
-    # Create sample SRR list
-    cat > "$PIPELINE_DIR/sample_srr_list.txt" << 'EOF'
-# Sample SRR accessions for testing
-# Remove this header and add your SRR accessions
+    # Create sample data files
+    cat > "$PIPELINE_DIR/data/sample_accession_lst.txt" << 'EOF'
 SRR13735263
 SRR13735264
+SRR13735265
 EOF
     
+    # Create reference setup script
+    cat > "$PIPELINE_DIR/setup_reference.sh" << 'EOF'
+#!/bin/bash
+# Reference genome setup script
+
+echo "Setting up reference genomes..."
+
+REFERENCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/reference"
+mkdir -p "$REFERENCE_DIR"
+
+# Download mouse mitochondrial reference if not present
+if [[ ! -f "$REFERENCE_DIR/reference_mt.fasta" ]]; then
+    echo "Downloading mouse mitochondrial reference genome..."
+    # You can modify this to download from your preferred source
+    # curl -o "$REFERENCE_DIR/reference_mt.fasta" "https://your-reference-source.com/mouse_mt.fasta"
+    echo "Please manually copy your reference genome to: $REFERENCE_DIR/reference_mt.fasta"
+fi
+
+echo "Reference setup completed"
+EOF
+    chmod +x "$PIPELINE_DIR/setup_reference.sh"
+    
+    # Create container management script
+    cat > "$PIPELINE_DIR/manage_pipeline.sh" << 'EOF'
+#!/bin/bash
+# Pipeline management script
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Load aliases
+if [[ -f "$SCRIPT_DIR/mito-aliases.sh" ]]; then
+    source "$SCRIPT_DIR/mito-aliases.sh"
+else
+    echo "Error: mito-aliases.sh not found"
+    echo "Please copy it from the deployment/docker/ directory"
+    exit 1
+fi
+
+case "${1:-help}" in
+    "build")
+        echo "Building Docker container..."
+        cd "$SCRIPT_DIR/../deployment"
+        docker build -t mito-pipeline-aws -f docker/Dockerfile .
+        echo "Container built successfully"
+        ;;
+    "run")
+        echo "Running cached pipeline..."
+        mito-run-cached
+        ;;
+    "status")
+        echo "Pipeline status:"
+        mito-status
+        ;;
+    "logs")
+        echo "Showing logs..."
+        mito-logs
+        ;;
+    "stop")
+        echo "Stopping all pipeline containers..."
+        mito-stop
+        ;;
+    "clean")
+        echo "Cleaning up Docker resources..."
+        docker system prune -f
+        ;;
+    "help"|*)
+        echo "Usage: $0 {build|run|status|logs|stop|clean|help}"
+        echo ""
+        echo "Commands:"
+        echo "  build  - Build the Docker container"
+        echo "  run    - Run the cached pipeline"
+        echo "  status - Show running containers"
+        echo "  logs   - Show container logs"
+        echo "  stop   - Stop all containers"
+        echo "  clean  - Clean Docker resources"
+        ;;
+esac
+EOF
+    chmod +x "$PIPELINE_DIR/manage_pipeline.sh"
+    
     log_success "Pipeline directory setup complete: $PIPELINE_DIR"
+    log_info "Created management scripts and documentation"
 }
 
 # Function to run system performance tests
@@ -785,20 +989,20 @@ generate_setup_summary() {
     fi
     
     echo -e "\n${BOLD}Next Steps:${NC}"
-    echo -e "  ${CYAN}1.${NC} Activate the environment: ${YELLOW}source ~/.mito_pipeline_env${NC}"
+    echo -e "  ${CYAN}1.${NC} Reload shell environment: ${YELLOW}source ~/.bashrc${NC}"
     echo -e "  ${CYAN}2.${NC} Go to pipeline directory: ${YELLOW}cd $PIPELINE_DIR${NC}"
-    echo -e "  ${CYAN}3.${NC} Copy your reference genome: ${YELLOW}cp /path/to/reference_mt.fasta .${NC}"
-    echo -e "  ${CYAN}4.${NC} Create SRR list: ${YELLOW}echo 'SRR13735263' > srr_list.txt${NC}"
-    echo -e "  ${CYAN}5.${NC} Run pipeline: ${YELLOW}./seqGet_aws.sh srr_list.txt${NC}"
+    echo -e "  ${CYAN}3.${NC} Copy the full pipeline repository to this directory"
+    echo -e "  ${CYAN}4.${NC} Build Docker container: ${YELLOW}./manage_pipeline.sh build${NC}"
+    echo -e "  ${CYAN}5.${NC} Setup reference genome: ${YELLOW}./setup_reference.sh${NC}"
+    echo -e "  ${CYAN}6.${NC} Create SRR list: ${YELLOW}echo 'SRR13735263' > data/accession_lst.txt${NC}"
+    echo -e "  ${CYAN}7.${NC} Run cached pipeline: ${YELLOW}mito-run-cached${NC}"
     
     echo -e "\n${BOLD}Important Files:${NC}"
-    echo -e "  ${CYAN}Environment activation:${NC} ~/.mito_pipeline_env"
     echo -e "  ${CYAN}Pipeline directory:${NC} $PIPELINE_DIR"
+    echo -e "  ${CYAN}Results directory:${NC} /mnt/data/results"
+    echo -e "  ${CYAN}Management script:${NC} $PIPELINE_DIR/manage_pipeline.sh"
     echo -e "  ${CYAN}Setup log:${NC} $LOG_FILE"
-    
-    if [[ -f "$PIPELINE_DIR/seqGet_aws.sh" ]]; then
-        echo -e "  ${CYAN}AWS pipeline script:${NC} $PIPELINE_DIR/seqGet_aws.sh"
-    fi
+    echo -e "  ${CYAN}Fallback environment:${NC} ~/.mito_pipeline_fallback_env"
     
     echo -e "\n${BOLD}Performance Tips:${NC}"
     if [[ "$AWS_INSTANCE_TYPE" =~ ^[cm][3-7] ]]; then
@@ -842,7 +1046,9 @@ check_system_resources
 install_system_packages
 setup_instance_store
 optimize_network
+install_docker
 install_miniforge
+setup_docker_pipeline
 create_bio_environment
 configure_sra_tools
 setup_cloudwatch
@@ -856,9 +1062,10 @@ log_success "Setup completed successfully at $(date)"
 
 # Final instructions
 echo ""
-echo "To start using the pipeline:"
-echo "  source ~/.mito_pipeline_env"
+echo "To start using the Docker-based pipeline:"
+echo "  source ~/.bashrc"
 echo "  cd $PIPELINE_DIR"
+echo "  mito-run-cached"
 echo ""
-echo "For immediate use, run:"
-echo "  source ~/.mito_pipeline_env && cd $PIPELINE_DIR"
+echo "For immediate setup, run:"
+echo "  source ~/.bashrc && cd $PIPELINE_DIR && ./manage_pipeline.sh help"
