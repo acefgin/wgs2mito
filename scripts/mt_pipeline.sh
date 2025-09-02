@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# mt_pipeline.sh (with data-access alignment check)
+# Usage:
+#   bash mt_pipeline.sh SRR123456 "/path/to/mt_ref.fasta" /path/to/outdir [threads]
+#
+# Outputs:
+#   outdir/bam/${SRR}.mt.sorted.bam(.bai)
+#   outdir/vcf/${SRR}.variants.{bcf(.csi),vcf.gz(.tbi)}
+#   outdir/consensus/${SRR}.consensus.fa
+#   outdir/${SRR}.depth.tsv
+#
+# Deps: sra-tools (prefetch, fasterq-dump, sam-dump), samtools, minimap2, bcftools, curl (optional)
+
+SRR="${1:?SRR accession required}"
+REF="${2:?Path to mitochondrial reference FASTA required}"
+OUTDIR="${3:?Output directory required}"
+THREADS="${4:-8}"
+
+mkdir -p "$OUTDIR"/{tmp,bam,vcf,consensus,logs,fastq}
+: "${TMPDIR:=$OUTDIR/tmp}"
+LOG="$OUTDIR/logs/${SRR}.log"
+
+# ---------- small utils ----------------------------------------------------
+log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
+require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' not found" >&2; exit 127; }; done; }
+
+# ---------- enhanced alignment availability check via NCBI data-access -----
+check_data_access_page() {
+    local srr="$1"
+    echo "  Checking NCBI data access page for $srr..." | tee -a "$LOG"
+    
+    # Check if curl is available
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "    curl not available, cannot check data access page" | tee -a "$LOG"
+        return 2  # Return 2 to indicate method unavailable
+    fi
+    
+    local data_access_url="https://trace.ncbi.nlm.nih.gov/Traces/?view=run_browser&acc=${srr}&display=data-access"
+    local temp_page="${TMPDIR}/data_access_${srr}.html"
+    
+    # Download the data access page with timeout
+    echo "    Fetching data access page..." | tee -a "$LOG"
+    if ! timeout 30 curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
+        echo "    Failed to fetch data access page for $srr" | tee -a "$LOG"
+        rm -f "$temp_page"
+        return 1
+    fi
+    
+    # Check if page was downloaded successfully
+    if [[ ! -s "$temp_page" ]]; then
+        echo "    Empty or invalid data access page for $srr" | tee -a "$LOG"
+        rm -f "$temp_page"
+        return 1
+    fi
+    
+    # Look for Original format section and alignment indicators
+    local has_original_format=false
+    local has_bam_files=false
+    local s3_urls=()
+    
+    # Check for "Original format" section
+    if grep -qi "original format" "$temp_page"; then
+        has_original_format=true
+        echo "    ✓ Found 'Original format' section" | tee -a "$LOG"
+    fi
+    
+    # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
+    # Be more specific to avoid false positives from JavaScript files
+    local alignment_patterns="\.bam\b\|\.cram\b\|\.sam\b\|\.sra.*align\|original.*format.*bam\|original.*format.*cram"
+    
+    # Create a filtered version of the page without JavaScript/script content
+    local filtered_content
+    filtered_content=$(grep -v "\.js\|<script\|javascript" "$temp_page" 2>/dev/null || true)
+    
+    if echo "$filtered_content" | grep -qi "$alignment_patterns"; then
+        has_bam_files=true
+        
+        # Identify specific file types found (check filtered content only)
+        local found_types=()
+        if echo "$filtered_content" | grep -qi "\.bam\b"; then
+            found_types+=("BAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.cram\b"; then
+            found_types+=("CRAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.sam\b"; then
+            found_types+=("SAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.sra.*align"; then
+            found_types+=("SRA-aligned")
+        fi
+        
+        if [[ ${#found_types[@]} -gt 0 ]]; then
+            echo "    ✓ Found alignment file indicators: ${found_types[*]}" | tee -a "$LOG"
+        else
+            echo "    ✓ Found alignment file indicators" | tee -a "$LOG"
+        fi
+    fi
+    
+    # Extract S3 URLs
+    local s3_pattern='https://[^"]*\.s3\.amazonaws\.com[^"]*'
+    while IFS= read -r url; do
+        if [[ -n "$url" ]]; then
+            s3_urls+=("$url")
+            echo "    S3 URL found: $url" | tee -a "$LOG"
+        fi
+    done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
+    
+    # Clean up temporary file
+    rm -f "$temp_page"
+    
+    # Export S3 URLs for potential use
+    if [[ ${#s3_urls[@]} -gt 0 ]]; then
+        export "S3_URLS_${srr//-/_}"="${s3_urls[*]}"
+    fi
+    
+    # Determine if alignment data is available
+    if [[ "$has_original_format" == "true" ]] && [[ "$has_bam_files" == "true" ]]; then
+        echo "    ✓ Alignment data appears to be available for $srr" | tee -a "$LOG"
+        return 0
+    elif [[ "$has_original_format" == "true" ]] || [[ "$has_bam_files" == "true" ]]; then
+        echo "    ? Partial alignment indicators found for $srr" | tee -a "$LOG"
+        return 0  # Assume available with partial indicators
+    else
+        echo "    ✗ No alignment data indicators found for $srr" | tee -a "$LOG"
+        return 1
+    fi
+}
+
+# ---------- other helpers --------------------------------------------------
+detect_mito_region() {
+  local testnames=("chrM" "MT" "M" "chrMT" "NC_010339.1" "NC_005089.1" "J01415.2" "mitochondrion_genome" "mitochondrion")
+  for name in "${testnames[@]}"; do
+    if timeout 15s bash -c "sam-dump --aligned-region ${name}:1-100 ${SRR} 2>/dev/null | head -c1 >/dev/null"; then
+      echo "$name"; return 0
+    fi
+  done
+  return 1
+}
+
+index_ref() {
+  if [[ ! -f "${REF}.fai" ]]; then
+    log "Indexing reference (faidx)"
+    samtools faidx "$REF"
+  fi
+  local header
+  header=$(grep "^>" "$REF" | head -n1 | sed 's/^>//')
+  if [[ "$header" != "chrM" ]]; then
+    local ALIAS="$OUTDIR/tmp/ref_chrM.fasta"
+    if [[ ! -f "$ALIAS" ]]; then
+      log "Creating chrM-aliased reference"
+      # SAFE: only change the FIRST header line, copy everything else verbatim
+      sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"
+      samtools faidx "$ALIAS"
+    fi
+  fi
+}
+
+require prefetch fasterq-dump sam-dump samtools minimap2 bcftools
+
+index_ref
+ALIAS_REF="$OUTDIR/tmp/ref_chrM.fasta"; [[ -f "$ALIAS_REF" ]] || ALIAS_REF="$REF"
+
+BAM_SORT="$OUTDIR/bam/${SRR}.mt.sorted.bam"
+
+# ---------- STEP 0: use the data-access page to decide the branch ----------
+log "Probing alignment availability via NCBI data-access page…"
+ALIGN_AVAIL=1
+if check_data_access_page "$SRR"; then
+  ALIGN_AVAIL=0
+fi
+
+# ---------- STEP 1: try sam-dump aligned-region if alignment seems present --
+if [[ $ALIGN_AVAIL -eq 0 ]]; then
+  log "Attempting direct mito extraction via sam-dump (aligned runs)…"
+  set +e
+  REGION_NAME="$(detect_mito_region)"
+  DETECT_RC=$?
+  set -e
+  if [[ $DETECT_RC -eq 0 ]]; then
+    log "Detected mito region in SRA header: ${REGION_NAME}"
+    sam-dump --primary --header --aligned-region "$REGION_NAME" "$SRR" \
+      | samtools view -b - \
+      | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+    samtools index "$BAM_SORT"
+    EXTRACT_MODE="sam-dump"
+  else
+    log "Could not detect mito contig name via sam-dump probe."
+    EXTRACT_MODE="unknown-aligned"
+  fi
+else
+  EXTRACT_MODE="unaligned"
+fi
+
+# ---------- (optional) STEP 1b: try streaming BAM/CRAM from S3/HTTPS -------
+# If data-access page exposed URLs and sam-dump didn’t succeed, try to stream.
+if [[ "${EXTRACT_MODE}" == "unknown-aligned" ]]; then
+  VAR_NAME="S3_URLS_${SRR//-/_}"; S3_LIST="${!VAR_NAME:-}"
+  if [[ -n "$S3_LIST" ]]; then
+    log "Trying to stream alignment from data-access URLs…"
+    # pick the first BAM/CRAM and (if present) its index
+    IFS=' ' read -r -a URLS <<< "$S3_LIST"
+    BAM_URL=""; BAI_URL=""
+    for u in "${URLS[@]}"; do
+      [[ -z "$BAM_URL" && "$u" =~ \.bam($|\?) ]] && BAM_URL="$u"
+      [[ -z "$BAI_URL" && "$u" =~ \.bai($|\?) ]] && BAI_URL="$u"
+      [[ -z "$BAM_URL" && "$u" =~ \.cram($|\?) ]] && BAM_URL="$u"
+      [[ -z "$BAI_URL" && ( "$u" =~ \.crai($|\?) || "$u" =~ \.crai\.txt($|\?) ) ]] && BAI_URL="$u"
+    done
+    if [[ -n "$BAM_URL" ]]; then
+      # htslib can often auto-locate the index if it's next to the BAM; if not, try $HTS_IDX
+      export HTS_IDX_FILE_MAX=200000000
+      [[ -n "$BAI_URL" ]] && export HTS_PATH="$BAI_URL"
+      log "Streaming: $BAM_URL"
+      # We still need a region name; try common aliases against the streamed header
+      set +e
+      REGION=""
+      for n in "chrM" "MT" "M" "chrMT" "NC_010339.1" "NC_005089.1" "J01415.2"; do
+        if timeout 20s samtools view -H "$BAM_URL" 2>/dev/null | grep -q "SN:${n}\b"; then REGION="$n"; break; fi
+      done
+      set -e
+      if [[ -n "$REGION" ]]; then
+        log "Found mito contig in streamed header: $REGION"
+        samtools view -b "$BAM_URL" "$REGION" \
+          | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+        samtools index "$BAM_SORT"
+        EXTRACT_MODE="bam-stream"
+      else
+        log "Could not identify mito contig in streamed header; will fall back to FASTQ."
+      fi
+    else
+      log "No BAM/CRAM URL found on data-access page."
+    fi
+  fi
+fi
+
+# ---------- STEP 2: fallback to FASTQ + minimap2 if needed ------------------
+if [[ ! -f "$BAM_SORT" ]]; then
+  log "Falling back to FASTQ + minimap2 alignment."
+  prefetch -p "$SRR" 2>&1 | tee -a "$LOG" || true
+
+  log "Converting to FASTQ (fasterq-dump)"
+  fasterq-dump --threads "$THREADS" --temp "$OUTDIR/tmp" --outdir "$OUTDIR/fastq" "$SRR" 2>&1 | tee -a "$LOG"
+
+  R1="$OUTDIR/fastq/${SRR}_1.fastq"; R2="$OUTDIR/fastq/${SRR}_2.fastq"
+  if [[ -f "$R1" && -f "$R2" ]]; then PAIRED=1; else PAIRED=0; R1="$OUTDIR/fastq/${SRR}.fastq"; fi
+
+  log "Aligning to mt reference with minimap2"
+  if [[ $PAIRED -eq 1 ]]; then
+    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+  else
+    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+  fi
+  samtools index "$BAM_SORT"
+  EXTRACT_MODE="fastq"
+fi
+
+# ---------- STEP 3: QC, variants, consensus --------------------------------
+log "Computing depth"
+samtools depth -aa "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
+samtools flagstat "$BAM_SORT" > "$OUTDIR/logs/${SRR}.flagstat.txt"
+samtools idxstats "$BAM_SORT" > "$OUTDIR/logs/${SRR}.idxstats.txt"
+
+log "Calling variants (bcftools mpileup+call)"
+bcftools mpileup -f "$ALIAS_REF" -Ou "$BAM_SORT" \
+  | bcftools call -mv -Ob -o "$OUTDIR/vcf/${SRR}.variants.bcf"
+bcftools index "$OUTDIR/vcf/${SRR}.variants.bcf"
+bcftools view "$OUTDIR/vcf/${SRR}.variants.bcf" -Oz -o "$OUTDIR/vcf/${SRR}.variants.vcf.gz"
+bcftools index "$OUTDIR/vcf/${SRR}.variants.vcf.gz"
+
+log "Building consensus (header = accession ID)"
+# Write consensus, then force header to be exactly >$SRR
+bcftools consensus -f "$ALIAS_REF" "$OUTDIR/vcf/${SRR}.variants.bcf" > "$OUTDIR/consensus/${SRR}.consensus.fasta"
+sed -i "1s/^>.*/>${SRR}/" "$OUTDIR/consensus/${SRR}.consensus.fasta"
+
+log "DONE. Mode=${EXTRACT_MODE}"

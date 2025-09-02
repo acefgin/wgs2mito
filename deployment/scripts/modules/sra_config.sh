@@ -77,6 +77,9 @@ cleanup_sra_cache() {
     rm -rf "${MOUNT}/ncbi-cache-process/cache-"* 2>/dev/null || true
     rm -rf "${MOUNT}/tmp/fasterq/"* 2>/dev/null || true
     
+    # Clean up data access page cache files
+    rm -f "${TMPDIR}/data_access_"*.html 2>/dev/null || true
+    
     # Remove any temporary files that might have been created in /tmp (safety net)
     rm -rf /tmp/sra* 2>/dev/null || true
     rm -rf /tmp/ncbi* 2>/dev/null || true
@@ -92,10 +95,123 @@ cleanup_sra_cache() {
     echo "  SRA cache cleanup completed (kept permanent cache on mounted volume)"
 }
 
+# Function to check NCBI data access page for alignment data availability
+check_data_access_page() {
+    local srr="$1"
+    echo "  Checking NCBI data access page for $srr..."
+    
+    # Check if curl is available
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "    ${YELLOW}${WARNING_SYMBOL}${NC} curl not available, cannot check data access page"
+        return 2  # Return 2 to indicate method unavailable
+    fi
+    
+    local data_access_url="https://trace.ncbi.nlm.nih.gov/Traces/?view=run_browser&acc=${srr}&display=data-access"
+    local temp_page="${TMPDIR}/data_access_${srr}.html"
+    
+    # Download the data access page with timeout
+    echo "    Fetching data access page..."
+    if ! timeout 30 curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
+        echo "    ${YELLOW}${WARNING_SYMBOL}${NC} Failed to fetch data access page for $srr"
+        rm -f "$temp_page"
+        return 1
+    fi
+    
+    # Check if page was downloaded successfully
+    if [[ ! -s "$temp_page" ]]; then
+        echo "    ${YELLOW}${WARNING_SYMBOL}${NC} Empty or invalid data access page for $srr"
+        rm -f "$temp_page"
+        return 1
+    fi
+    
+    # Look for Original format section and alignment indicators
+    local has_original_format=false
+    local has_bam_files=false
+    local s3_urls=()
+    
+    # Check for "Original format" section
+    if grep -qi "original format" "$temp_page"; then
+        has_original_format=true
+        echo "    ✓ Found 'Original format' section"
+    fi
+    
+    # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
+    # Be more specific to avoid false positives from JavaScript files
+    local alignment_patterns="\.bam\b\|\.cram\b\|\.sam\b\|\.sra.*align\|original.*format.*bam\|original.*format.*cram"
+    
+    # Create a filtered version of the page without JavaScript/script content
+    local filtered_content
+    filtered_content=$(grep -v "\.js\|<script\|javascript" "$temp_page" 2>/dev/null || true)
+    
+    if echo "$filtered_content" | grep -qi "$alignment_patterns"; then
+        has_bam_files=true
+        
+        # Identify specific file types found (check filtered content only)
+        local found_types=()
+        if echo "$filtered_content" | grep -qi "\.bam\b"; then
+            found_types+=("BAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.cram\b"; then
+            found_types+=("CRAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.sam\b"; then
+            found_types+=("SAM")
+        fi
+        if echo "$filtered_content" | grep -qi "\.sra.*align"; then
+            found_types+=("SRA-aligned")
+        fi
+        
+        if [[ ${#found_types[@]} -gt 0 ]]; then
+            echo "    ✓ Found alignment file indicators: ${found_types[*]}"
+        else
+            echo "    ✓ Found alignment file indicators"
+        fi
+    fi
+    
+    # Extract S3 URLs
+    local s3_pattern='https://[^"]*\.s3\.amazonaws\.com[^"]*'
+    while IFS= read -r url; do
+        if [[ -n "$url" ]]; then
+            s3_urls+=("$url")
+            echo "    S3 URL found: $url"
+        fi
+    done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
+    
+    # Clean up temporary file
+    rm -f "$temp_page"
+    
+    # Export S3 URLs for potential use
+    if [[ ${#s3_urls[@]} -gt 0 ]]; then
+        export "S3_URLS_${srr//-/_}"="${s3_urls[*]}"
+    fi
+    
+    # Determine if alignment data is available
+    if [[ "$has_original_format" == "true" ]] && [[ "$has_bam_files" == "true" ]]; then
+        echo "    ✓ Alignment data appears to be available for $srr"
+        return 0
+    elif [[ "$has_original_format" == "true" ]] || [[ "$has_bam_files" == "true" ]]; then
+        echo "    ? Partial alignment indicators found for $srr"
+        return 0  # Assume available with partial indicators
+    else
+        echo "    ✗ No alignment data indicators found for $srr"
+        return 1
+    fi
+}
+
 # Function to check if SRA alignments are available and cache header info
 check_sra_alignments() {
     local srr="$1"
     echo "  Checking if SRA alignments are available for $srr..."
+    
+    # First try checking the data access page (faster and more reliable)
+    if check_data_access_page "$srr"; then
+        echo "    ${GREEN}${SUCCESS_SYMBOL}${NC} Data access page indicates alignment data available"
+        return 0
+    elif [[ $? -eq 2 ]]; then
+        echo "    ${BLUE}${INFO_SYMBOL}${NC} Data access page check unavailable, falling back to sam-dump test"
+    else
+        echo "    ${YELLOW}${WARNING_SYMBOL}${NC} Data access page indicates no alignment data, will verify with sam-dump"
+    fi
     
     # Check if sam-dump is available (with fallback to direct command check)
     local sam_dump_available="${TOOL_sam_dump_AVAILABLE:-false}"
@@ -200,6 +316,8 @@ cleanup_failed_srr() {
     rm -rf "./sra/${srr}"* 2>/dev/null || true
     # Clean up cached header file
     rm -f "${TMPDIR}/header_cache/${srr}_header.sam" 2>/dev/null || true
+    # Clean up cached data access page
+    rm -f "${TMPDIR}/data_access_${srr}.html" 2>/dev/null || true
 }
 
 # Function to clean up cached headers for successful SRRs
@@ -244,6 +362,7 @@ initialize_sra() {
 # Export functions for use in other modules
 export -f setup_sra_configuration
 export -f cleanup_sra_cache
+export -f check_data_access_page
 export -f check_sra_alignments
 export -f cleanup_failed_srr
 export -f cleanup_header_cache

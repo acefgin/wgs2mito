@@ -171,6 +171,9 @@ export_parallel_environment() {
     export SRA_CACHEDIR NCBI_HOME VDB_ROOT NCBI_SETTINGS SRA_CACHE_DIR
     export SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY
     export VDB_CONFIG VDB_TEMPDIR NCBI_VDB_CACHE_SIZE NCBI_VDB_TMPDIR
+    
+    # Export S3 URLs associative array for parallel processing
+    declare -p SRR_S3_URLS 2>/dev/null | sed 's/declare -A/declare -gA/' | bash 2>/dev/null || true
 }
 
 export_parallel_environment
@@ -187,6 +190,7 @@ export_module_functions() {
     export -f get_mt_region_name
     
     # SRA management functions
+    export -f check_data_access_page
     export -f check_sra_alignments
     export -f cleanup_failed_srr
     export -f cleanup_header_cache
@@ -236,6 +240,114 @@ export_module_functions() {
 
 export_module_functions
 
+# S3 Direct Download Function for alignment files (BAM, CRAM, etc.)
+download_s3_alignment() {
+    local srr="$1"
+    local output_file="$2"
+    local s3_urls="$3"
+    
+    echo "  ${BLUE}${INFO_SYMBOL}${NC} Attempting S3 direct download for $srr..."
+    
+    # Parse S3 URLs and find alignment files (BAM, CRAM, SAM)
+    local alignment_url=""
+    local file_type=""
+    
+    # Priority order: BAM > CRAM > SAM
+    for url in $s3_urls; do
+        if [[ "$url" =~ \.bam$ ]]; then
+            alignment_url="$url"
+            file_type="BAM"
+            break
+        fi
+    done
+    
+    # If no BAM found, look for CRAM
+    if [[ -z "$alignment_url" ]]; then
+        for url in $s3_urls; do
+            if [[ "$url" =~ \.cram$ ]]; then
+                alignment_url="$url"
+                file_type="CRAM"
+                break
+            fi
+        done
+    fi
+    
+    # If no CRAM found, look for SAM
+    if [[ -z "$alignment_url" ]]; then
+        for url in $s3_urls; do
+            if [[ "$url" =~ \.sam$ ]]; then
+                alignment_url="$url"
+                file_type="SAM"
+                break
+            fi
+        done
+    fi
+    
+    if [[ -z "$alignment_url" ]]; then
+        echo "  ${YELLOW}${WARNING_SYMBOL}${NC} No alignment files (BAM/CRAM/SAM) found in S3 URLs, falling back to sam-dump"
+        return 1
+    fi
+    
+    echo "  ${PROCESSING_SYMBOL} Downloading $file_type from S3: $alignment_url"
+    
+    # Download with retry mechanism
+    local max_attempts=3
+    local attempt=1
+    
+    while [[ $attempt -le $max_attempts ]]; do
+        if timeout 300 curl -L -f -o "$output_file" "$alignment_url" 2>/dev/null; then
+            if [[ -s "$output_file" ]]; then
+                # Verify it's a valid alignment file based on type
+                local validation_success=false
+                case "$file_type" in
+                    "BAM")
+                        if samtools quickcheck "$output_file" 2>/dev/null; then
+                            validation_success=true
+                        fi
+                        ;;
+                    "CRAM")
+                        # CRAM files also work with samtools quickcheck
+                        if samtools quickcheck "$output_file" 2>/dev/null; then
+                            validation_success=true
+                        fi
+                        ;;
+                    "SAM")
+                        # Basic SAM validation - check for header
+                        if head -1 "$output_file" | grep -q "^@" 2>/dev/null; then
+                            validation_success=true
+                        fi
+                        ;;
+                esac
+                
+                if [[ "$validation_success" == "true" ]]; then
+                    echo "  ${GREEN}${SUCCESS_SYMBOL}${NC} Successfully downloaded $file_type from S3 ($(du -h "$output_file" | cut -f1))"
+                    return 0
+                else
+                    echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Downloaded file failed $file_type validation"
+                    rm -f "$output_file"
+                fi
+            else
+                echo "  ${YELLOW}${WARNING_SYMBOL}${NC} Downloaded file is empty"
+                rm -f "$output_file"
+            fi
+        else
+            echo "  ${YELLOW}${WARNING_SYMBOL}${NC} S3 download attempt $attempt failed"
+        fi
+        
+        ((attempt++))
+        if [[ $attempt -le $max_attempts ]]; then
+            echo "  ${PROCESSING_SYMBOL} Retrying S3 download in 5 seconds..."
+            sleep 5
+        fi
+    done
+    
+    echo "  ${RED}${ERROR_SYMBOL}${NC} S3 direct download failed after $max_attempts attempts"
+    return 1
+}
+
+# Export S3 download function for parallel processing
+export -f download_s3_alignment
+
 # Note: Functions moved to modules for better separation of concerns
 
 # Initialize global counters
@@ -246,6 +358,7 @@ declare -a FAILED_SRRS=()
 declare -a SUCCESSFUL_SRRS=()
 declare -a ALIGNED_SRRS=()
 declare -a NONALIGNED_SRRS=()
+declare -A SRR_S3_URLS=()  # Store S3 URLs for direct download
 
 # ============================================================================
 # MAIN PROCESSING PHASES
@@ -288,17 +401,37 @@ while read -r SRR; do
   
   ((TOTAL_SRRS++))
 #   echo "Debug: Processing SRR $TOTAL_SRRS: $SRR"
-  echo -e "\n${BOLD}Checking Run $SRR${NC} ${GRAY}($TOTAL_SRRS)${NC} for alignment data..."
+  echo -e "\n${BOLD}Checking Run $SRR${NC} ${GRAY}($TOTAL_SRRS)${NC} for alignment data and S3 URLs..."
   
-  # Check SRA alignments with proper waiting
-  if check_sra_alignments "$SRR"; then
-    alignment_result=0
+  # Check data access page first (faster and provides S3 URLs)
+  local has_alignment_data=false
+  local s3_urls=""
+  
+  if check_data_access_page "$SRR"; then
+    has_alignment_data=true
+    # Extract S3 URLs if available
+    local s3_var_name="S3_URLS_${SRR//-/_}"
+    if [[ -n "${!s3_var_name:-}" ]]; then
+      s3_urls="${!s3_var_name}"
+      SRR_S3_URLS["$SRR"]="$s3_urls"
+      echo -e "  ${BLUE}${INFO_SYMBOL}${NC} S3 direct download URLs available for $SRR"
+    fi
   else
-    alignment_result=1
+    # Fallback to traditional sam-dump check if data access page fails
+    echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} Data access page check failed, trying sam-dump verification..."
+    if check_sra_alignments "$SRR"; then
+      has_alignment_data=true
+    else
+      has_alignment_data=false
+    fi
   fi
   
-  if [[ $alignment_result -eq 0 ]]; then
-    echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Has alignment data ${ARROW_SYMBOL} will use ${CYAN}sam-dump${NC} approach"
+  if [[ "$has_alignment_data" == "true" ]]; then
+    if [[ -n "$s3_urls" ]]; then
+      echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Has alignment data + S3 URLs ${ARROW_SYMBOL} will use ${CYAN}S3 direct download${NC} approach (BAM/CRAM/SAM)"
+    else
+      echo -e "  ${GREEN}${SUCCESS_SYMBOL}${NC} Has alignment data ${ARROW_SYMBOL} will use ${CYAN}sam-dump${NC} approach"
+    fi
     ALIGNED_SRRS+=("$SRR")
   else
     echo -e "  ${YELLOW}${WARNING_SYMBOL}${NC} No alignment data ${ARROW_SYMBOL} will require ${CYAN}fasterq-dump${NC} approach"
@@ -314,8 +447,20 @@ done < "$input_file"
 print_section "SCAN RESULTS"
 echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} Scan complete!"
 echo -e "  ${BOLD}Total SRRs:${NC} ${BRIGHT_BLUE}$TOTAL_SRRS${NC}"
-echo -e "  ${BOLD}With alignment data:${NC} ${GREEN}${#ALIGNED_SRRS[@]}${NC} ${GRAY}(sam-dump approach)${NC}"
+echo -e "  ${BOLD}With alignment data:${NC} ${GREEN}${#ALIGNED_SRRS[@]}${NC} ${GRAY}(sam-dump/S3 approach)${NC}"
 echo -e "  ${BOLD}Without alignment data:${NC} ${YELLOW}${#NONALIGNED_SRRS[@]}${NC} ${GRAY}(fasterq-dump approach)${NC}"
+
+# Count SRRs with S3 URLs
+local s3_count=0
+for srr in "${ALIGNED_SRRS[@]}"; do
+    if [[ -n "${SRR_S3_URLS[$srr]:-}" ]]; then
+        ((s3_count++))
+    fi
+done
+
+if [[ $s3_count -gt 0 ]]; then
+    echo -e "  ${BOLD}With S3 direct download:${NC} ${BLUE}$s3_count${NC} ${GRAY}(BAM/CRAM/SAM optimized download)${NC}"
+fi
 echo ""
 
 # Save non-aligned SRRs to a file
