@@ -76,6 +76,7 @@ alias mito-run-fast='docker run -d \
     -e USE_AWS_S3=1 \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=20 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
@@ -345,7 +346,7 @@ alias mito-run-mus-file='function _mito_run_mus_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -364,7 +365,7 @@ alias mito-run-cas-file='function _mito_run_cas_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -383,7 +384,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -445,6 +446,7 @@ echo "  • Results mounting: /mnt/data/results mounted to /pipeline/results (al
 echo "  • Retry logic: 3 attempts with exponential backoff"
 echo "  • Disk monitoring: 30GB minimum free space by default"
 echo "  • Robust workers: Per-job temp directories with cleanup"
+echo "  • SRA toolkit temp: All temp files directed to mounted volume"
 echo ""
 echo "RECOMMENDED COMMANDS:"
 echo "  • For large datasets: mito-run-stream (fastest, 99% less bandwidth)"
