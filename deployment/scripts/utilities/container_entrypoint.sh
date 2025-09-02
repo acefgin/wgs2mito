@@ -61,25 +61,26 @@ init_container() {
     
     # Create necessary directories
     mkdir -p /pipeline/{results,logs,temp}
-    mkdir -p /tmp/sra-cache
     
-    # Configure temporary directories to use mounted storage if available
-    if [[ -d "/mnt/data1" ]]; then
-        export TMPDIR="/mnt/data1/tmp"
-        export TMP="/mnt/data1/tmp" 
-        export TEMP="/mnt/data1/tmp"
-        mkdir -p "$TMPDIR"
-        echo "Container using large storage for temporary files: $TMPDIR"
-    elif [[ -n "${TMPDIR:-}" ]] && [[ -d "$(dirname "${TMPDIR:-}")" ]]; then
-        mkdir -p "$TMPDIR"
-        echo "Container using configured temporary directory: $TMPDIR"
-    else
-        export TMPDIR="/pipeline/results/temp"
-        export TMP="/pipeline/results/temp"
-        export TEMP="/pipeline/results/temp"
-        mkdir -p "$TMPDIR"
-        echo "Container using pipeline temp directory: $TMPDIR"
-    fi
+    # Always use the mounted volume for all temporary files and cache
+    # This ensures everything goes to /mnt/data/results on the host
+    export FAST_STORAGE_PATH="${FAST_STORAGE_PATH:-/pipeline/results}"
+    export TMPDIR="$FAST_STORAGE_PATH/temp"
+    export TMP="$FAST_STORAGE_PATH/temp"
+    export TEMP="$FAST_STORAGE_PATH/temp"
+    
+    # Create all necessary subdirectories in the mounted volume
+    mkdir -p "$FAST_STORAGE_PATH"/{temp,sra-cache,logs,bam,mito_fasta,vcf,qc}
+    mkdir -p "$TMPDIR"
+    
+    # Export additional environment variables for pipeline scripts
+    export SRA_CACHE_DIR="$FAST_STORAGE_PATH/sra-cache"
+    export PIPELINE_LOGS_DIR="$FAST_STORAGE_PATH/logs"
+    
+    echo "Container using mounted volume for all files: $FAST_STORAGE_PATH"
+    echo "Temporary directory: $TMPDIR"
+    echo "SRA cache directory: $SRA_CACHE_DIR"
+    echo "Pipeline logs directory: $PIPELINE_LOGS_DIR"
     
     # Configure resource allocation based on container limits
     configure_resources
@@ -161,11 +162,12 @@ configure_sra_tools() {
     export NCBI_SETTINGS=""
     export VDB_CONFIG_NO_USER_SETTINGS=1
     
-    # Set cache to configured temporary directory
+    # Set cache to mounted volume directory (ensures cache goes to /mnt/data/results on host)
+    local sra_cache_dir="$FAST_STORAGE_PATH/sra-cache"
     if command -v vdb-config >/dev/null 2>&1; then
-        vdb-config --set /repository/user/main/public/root="$TMPDIR/sra-cache" >/dev/null 2>&1 || true
+        vdb-config --set /repository/user/main/public/root="$sra_cache_dir" >/dev/null 2>&1 || true
         vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
-        echo -e "    ${GREEN}✓ SRA tools configured for container${NC}"
+        echo -e "    ${GREEN}✓ SRA tools configured for container (cache: $sra_cache_dir)${NC}"
     else
         echo -e "    ${YELLOW}⚠ vdb-config not available${NC}"
     fi
@@ -184,20 +186,29 @@ process_srr_list() {
     echo -e "  SRR list: $srr_file"
     echo -e "  Output directory: $FAST_STORAGE_PATH"
     
-    # Copy reference genome to writable location
-    mkdir -p /pipeline/reference
-    if [[ -f "/pipeline/reference_source/reference_mt.fasta" ]]; then
-        cp "/pipeline/reference_source/reference_mt.fasta" "/pipeline/reference/"
+    # Ensure reference genome is available in mounted volume for persistence
+    local ref_dest="$FAST_STORAGE_PATH/reference"
+    mkdir -p "$ref_dest"
+    
+    # Check multiple possible reference locations (prioritize mounted reference)
+    if [[ -f "/pipeline/reference/reference_mt.fasta" ]]; then
+        # Reference already mounted via volume, just ensure it's accessible
+        echo -e "  ${GREEN}✓ Reference genome available via mounted volume${NC}"
+        echo -e "    Source: /pipeline/reference/reference_mt.fasta"
+    elif [[ -f "/pipeline/reference_source/reference_mt.fasta" ]]; then
+        cp "/pipeline/reference_source/reference_mt.fasta" "$ref_dest/"
         if [[ -f "/pipeline/reference_source/reference_mt.fasta.fai" ]]; then
-            cp "/pipeline/reference_source/reference_mt.fasta.fai" "/pipeline/reference/"
+            cp "/pipeline/reference_source/reference_mt.fasta.fai" "$ref_dest/"
         fi
-        echo -e "  ${GREEN}✓ Reference genome copied to writable location${NC}"
+        echo -e "  ${GREEN}✓ Reference genome copied to mounted volume${NC}"
+        echo -e "    Destination: $ref_dest/reference_mt.fasta"
     elif [[ -f "/data/reference_mt.fasta" ]]; then
-        cp "/data/reference_mt.fasta" "/pipeline/reference/"
-        echo -e "  ${GREEN}✓ Reference genome copied from /data/reference_mt.fasta${NC}"
+        cp "/data/reference_mt.fasta" "$ref_dest/"
+        echo -e "  ${GREEN}✓ Reference genome copied from /data to mounted volume${NC}"
+        echo -e "    Destination: $ref_dest/reference_mt.fasta"
     else
         echo -e "  ${YELLOW}⚠ No reference genome found${NC}"
-        echo -e "  ${YELLOW}  Checked: /pipeline/reference_source/reference_mt.fasta and /data/reference_mt.fasta${NC}"
+        echo -e "  ${YELLOW}  Checked: /pipeline/reference/, /pipeline/reference_source/, and /data/${NC}"
         echo -e "  ${YELLOW}  Pipeline may fail if reference is required${NC}"
     fi
     
