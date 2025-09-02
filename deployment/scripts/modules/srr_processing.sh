@@ -345,6 +345,14 @@ process_nonaligned_srr() {
 ###========================
 
 # Main per-SRR processing function following the robust reference pattern
+# IMPROVEMENTS (for large files like 50GB WGS):
+# - Proper header detection to match actual SRA reference names
+# - Removed timeout constraints for large file processing
+# - Convert SAM to BAM before sorting for efficiency
+# - Use threading and memory limits (2G) for sorting operations
+# - Optional quality filtering (MAPQ >= 1) for mtDNA work
+# - Better error handling without suppressing stderr during validation
+# - Proper cleanup of temporary files and directories
 process_one_srr() {
     local SRR="$1"
   local THREADS="${2:-$THREADS_PER_JOB}"
@@ -404,6 +412,8 @@ process_one_srr() {
 
   # 1) FAST PATH: try detected mt contig names from header cache, with fallback to common names
   echo "[${SRR}] DEBUG: Step 1 - Starting fast path phase at $(date)"
+  update_job_status "STEP" "fast-path-detection"
+  update_job_status "PROGRESS_PCT" "15"
   local MT_HIT=""
   local MT_REGIONS=()
   
@@ -433,6 +443,7 @@ process_one_srr() {
   # Direct streaming sam-dump approach (research-optimized)
   if [[ "$FAST_PATH_ONLY" != "1" || "$is_aligned" == "aligned" ]]; then
     echo "[${SRR}] Trying direct streaming sam-dump for mitochondrial regions..."
+
     echo "[${SRR}] DEBUG: Testing ${#MT_REGIONS[@]} mitochondrial regions: ${MT_REGIONS[*]}"
     
     # Determine optimal SRA source for streaming with fallback logic
@@ -465,6 +476,7 @@ process_one_srr() {
         local end_time=$(date +%s)
         local duration=$((end_time - start_time))
         echo "[${SRR}] Mitochondrial extraction completed in ${duration} seconds ($((duration/60)) minutes)"
+
         
         # Verify we got mitochondrial reads
         local read_count
@@ -489,6 +501,8 @@ process_one_srr() {
 
   # Select reference for realignment
   echo "[${SRR}] DEBUG: Step 2 - Starting reference selection at $(date)"
+  update_job_status "STEP" "reference-selection"
+  update_job_status "PROGRESS_PCT" "35"
   local subspecies_ref
   subspecies_ref=$(select_subspecies_reference "$SRR")
   echo "[${SRR}] DEBUG: Selected reference: $subspecies_ref"
@@ -519,18 +533,44 @@ process_one_srr() {
 
   # 2) Process reads based on fast-path result
   echo "[${SRR}] DEBUG: Step 3 - Processing reads based on fast-path result at $(date)"
+  update_job_status "STEP" "reads-processing"
+  update_job_status "PROGRESS_PCT" "45"
   if [[ -n "$MT_HIT" ]]; then
     echo "[${SRR}] Fast-path success → converting to FASTQ for realignment"
     echo "[${SRR}] DEBUG: Converting BAM to FASTQ files"
-    # 1a) export mt reads to FASTQ
+    
+    # Optional quality filtering for mtDNA work (keep reasonably mapped reads)
+    local filtered_bam="$JOBDIR/mt.name.bam"
+    if [[ "${QUALITY_FILTER:-1}" == "1" ]]; then
+      echo "[${SRR}] DEBUG: Applying quality filter (MAPQ >= 1)"
+      local temp_filtered="$JOBDIR/mt.filtered.bam"
+      if samtools view -b -q 1 "$JOBDIR/mt.name.bam" > "$temp_filtered" 2>/dev/null; then
+        local filtered_count
+        filtered_count=$(samtools view -c "$temp_filtered" 2>/dev/null || echo "0")
+        if [[ "$filtered_count" -gt 0 ]]; then
+          filtered_bam="$temp_filtered"
+          echo "[${SRR}] DEBUG: Quality filtering kept $filtered_count reads"
+        else
+          echo "[${SRR}] DEBUG: Quality filtering removed all reads, using original BAM"
+          rm -f "$temp_filtered"
+        fi
+      else
+        echo "[${SRR}] DEBUG: Quality filtering failed, using original BAM"
+      fi
+    fi
+    
+    # Export mt reads to FASTQ with proper read name preservation
     if ! samtools fastq -1 "$JOBDIR/R1.fq" -2 "$JOBDIR/R2.fq" -s "$JOBDIR/S.fq" \
-      -0 /dev/null -n "$JOBDIR/mt.name.bam"; then
+      -0 /dev/null -N "$filtered_bam"; then
       echo "[${SRR}] Warning: Failed to extract FASTQ from fast-path BAM"
       echo "[${SRR}] DEBUG: samtools fastq failed, clearing MT_HIT"
       MT_HIT=""  # Clear hit to trigger fallback
     else
       echo "[${SRR}] DEBUG: FASTQ extraction successful"
       ls -la "$JOBDIR"/*.fq 2>/dev/null || echo "[${SRR}] DEBUG: No FASTQ files found"
+      
+      # Clean up temporary filtered BAM if used
+      [[ "$filtered_bam" != "$JOBDIR/mt.name.bam" ]] && rm -f "$filtered_bam"
     fi
   fi
 
@@ -613,7 +653,6 @@ process_one_srr() {
     else
       mt_region=$(get_mt_region_name "$subspecies_ref")
     fi
-
     echo "[${SRR}] Realigning sam-dump reads to subspecies reference: $mt_region"
     
     # Create index for adjusted reference if needed
@@ -631,6 +670,7 @@ process_one_srr() {
       -0 /dev/null -n "$JOBDIR/mt.name.bam" 2>/dev/null; then
       echo "[${SRR}] Failed to extract FASTQ from sam-dump BAM"
       return 1
+
     fi
     
     # Create temp directory for sorting
@@ -678,7 +718,6 @@ process_one_srr() {
       rm -rf "$sort_tmpdir"
       return 0
     fi
-    
     rm -rf "$sort_tmpdir"
   fi
   

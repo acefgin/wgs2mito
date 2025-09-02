@@ -64,12 +64,12 @@ init_container() {
     mkdir -p /tmp/sra-cache
     
     # Configure temporary directories to use mounted storage if available
-    if [[ -d "/mnt/data1" ]]; then
-        export TMPDIR="/mnt/data1/tmp"
-        export TMP="/mnt/data1/tmp" 
-        export TEMP="/mnt/data1/tmp"
+    if [[ -d "/mnt/data/results" ]]; then
+        export TMPDIR="/mnt/data/results/temp"
+        export TMP="/mnt/data/results/temp" 
+        export TEMP="/mnt/data/results/temp"
         mkdir -p "$TMPDIR"
-        echo "Container using large storage for temporary files: $TMPDIR"
+        echo "Container using /mnt/data/results for temporary files: $TMPDIR"
     elif [[ -n "${TMPDIR:-}" ]] && [[ -d "$(dirname "${TMPDIR:-}")" ]]; then
         mkdir -p "$TMPDIR"
         echo "Container using configured temporary directory: $TMPDIR"
@@ -80,6 +80,20 @@ init_container() {
         mkdir -p "$TMPDIR"
         echo "Container using pipeline temp directory: $TMPDIR"
     fi
+    
+    # Configure fasterq-dump specific temp directory
+    export FASTERQ_TEMP_DIR="$TMPDIR/fasterq"
+    mkdir -p "$FASTERQ_TEMP_DIR"
+    
+    # Set SRA toolkit temporary directory environment variables to prevent
+    # fasterq-dump from creating temp directories in /pipeline/
+    export VDB_CONFIG="$TMPDIR"
+    export VDB_TEMPDIR="$FASTERQ_TEMP_DIR"
+    export NCBI_VDB_CACHE_SIZE="2g"
+    export NCBI_VDB_TMPDIR="$FASTERQ_TEMP_DIR"
+    
+    echo "fasterq-dump temp directory: $FASTERQ_TEMP_DIR"
+    echo "VDB temporary directory: $VDB_TEMPDIR"
     
     # Configure resource allocation based on container limits
     configure_resources
@@ -156,19 +170,25 @@ configure_aws() {
 configure_sra_tools() {
     echo -e "  ${CYAN}SRA Tools Configuration:${NC}"
     
-    # Configure for container environment
-    export SRA_DISABLE_CACHE=1
-    export NCBI_SETTINGS=""
+    # Configure for container environment to use mounted volume
     export VDB_CONFIG_NO_USER_SETTINGS=1
+    export NCBI_SETTINGS=""
     
-    # Set cache to configured temporary directory
+    # Set SRA cache to mounted volume instead of temp directory to persist data outside container
+    local sra_cache_dir="/pipeline/results/sra_cache"
+    mkdir -p "$sra_cache_dir"
+    export SRA_CACHE="$sra_cache_dir"
+    
+    # Configure vdb-config to use mounted volume for cache
     if command -v vdb-config >/dev/null 2>&1; then
-        vdb-config --set /repository/user/main/public/root="$TMPDIR/sra-cache" >/dev/null 2>&1 || true
-        vdb-config --set /repository/user/main/public/disabled="true" >/dev/null 2>&1 || true
-        echo -e "    ${GREEN}✓ SRA tools configured for container${NC}"
+        vdb-config --set /repository/user/main/public/root="$sra_cache_dir" >/dev/null 2>&1 || true
+        vdb-config --set /repository/user/main/public/cache-enabled="true" >/dev/null 2>&1 || true
+        echo -e "    ${GREEN}✓ SRA cache configured to use mounted volume: $sra_cache_dir${NC}"
     else
         echo -e "    ${YELLOW}⚠ vdb-config not available${NC}"
     fi
+    
+    echo -e "    ${CYAN}SRA cache directory: $sra_cache_dir${NC}"
 }
 
 # Process SRR list

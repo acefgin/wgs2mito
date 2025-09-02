@@ -12,8 +12,26 @@ process_srr_parallel() {
     # Create a specific debug log file for this job
     local debug_log="$TMPDIR/${srr}_${srr_type}_debug.log"
     
+    # Initialize job status file for enhanced progress tracking
+    export JOB_STATUS_FILE="$TMPDIR/job_${job_id}_status.txt"
+    export JOB_LOG="$debug_log"
+    
+    # Initialize status file with job metadata
+    cat > "$JOB_STATUS_FILE" << EOF
+JOB_ID=$job_id
+SRR=$srr
+STATUS=processing
+STEP=initializing
+CURRENT_FILE=waiting...
+CURRENT_SIZE=0
+PROGRESS_PCT=0
+START_TIME=$(date +%s)
+LAST_UPDATE=$(date +%s)
+EOF
+    
     echo "[JOB $job_id] Starting processing of $srr ($srr_type) at $(date)" | tee -a "$debug_log"
     echo "[JOB $job_id] Debug log: $debug_log" | tee -a "$debug_log"
+    echo "[JOB $job_id] Status file: $JOB_STATUS_FILE" | tee -a "$debug_log"
     
     # Use the robust process_one_srr function with proper exit code handling
     local temp_output
@@ -30,14 +48,31 @@ process_srr_parallel() {
     rm -f "$temp_output"
     
     if [[ $process_exit_code -eq 0 ]]; then
+        # Update job status to completed
+        update_job_status "STATUS" "completed"
+        update_job_status "STEP" "finished"
+        update_job_status "PROGRESS_PCT" "100"
+        update_job_status "END_TIME" "$(date +%s)"
+        
         atomic_increment "successful" 1
         atomic_append "successful_srrs" "$srr"
         echo "[JOB $job_id] SUCCESS: $srr completed at $(date)" | tee -a "$debug_log"
+        
+        # Create success marker for monitoring
+        echo "SUCCESS: $srr completed at $(date)" > "$TMPDIR/job_${job_id}_success.log"
         return 0
     else
+        # Update job status to failed
+        update_job_status "STATUS" "failed"
+        update_job_status "STEP" "error"
+        update_job_status "END_TIME" "$(date +%s)"
+        
         atomic_increment "failed" 1
         atomic_append "failed_srrs" "$srr"
         echo "[JOB $job_id] FAILED: $srr with exit code $process_exit_code at $(date)" | tee -a "$debug_log"
+        
+        # Create error marker for monitoring
+        echo "FAILED: $srr with exit code $process_exit_code at $(date)" > "$TMPDIR/job_${job_id}_error.log"
         return $process_exit_code
     fi
 }
@@ -75,14 +110,17 @@ show_parallel_progress() {
         local mins=$((elapsed / 60))
         local secs=$((elapsed % 60))
         
-        # Update progress display every 2 seconds with timestamp validation for accuracy
+        # Count output files for additional progress visibility
+        local output_files=$(find "$OUTDIR/mito_fasta" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
+        
+        # Update progress display every 10 seconds with timestamp validation for accuracy
         dots_count=$(((dots_count + 1) % 4))
         local dots=$(printf "%.*s" $dots_count "...")
         
         if [[ "$USE_COLORS" == "true" ]]; then
-            printf "\r${CLEAR_LINE}${BLUE}Status:${NC} ${GREEN}✓ $completed${NC} | ${RED}✗ $failed${NC} | ${YELLOW}⟳ $active${NC} active | ${GRAY}Time: ${mins}m ${secs}s${NC} $dots"
+            printf "\r${CLEAR_LINE}${BLUE}Status:${NC} ${GREEN}✓ $completed${NC} | ${RED}✗ $failed${NC} | ${YELLOW}⟳ $active${NC} active | ${GRAY}Time: ${mins}m ${secs}s${NC} | ${CYAN}Output files: $output_files${NC} $dots"
         else
-            printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s $dots"
+            printf "\r  Status: [OK] $completed | [FAIL] $failed | [ACTIVE] $active | Time: ${mins}m ${secs}s | Output files: $output_files $dots"
         fi
         
         # Show active job details - find currently active jobs (show all active jobs)
@@ -102,29 +140,42 @@ show_parallel_progress() {
                     local current_file=$(grep "^CURRENT_FILE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
                     local current_size=$(grep "^CURRENT_SIZE=" "$status_file" 2>/dev/null | cut -d'=' -f2)
                     local step=$(grep "^STEP=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local progress_pct=$(grep "^PROGRESS_PCT=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    local start_time=$(grep "^START_TIME=" "$status_file" 2>/dev/null | cut -d'=' -f2)
+                    
+                    # Calculate job runtime
+                    local job_runtime=""
+                    if [[ -n "$start_time" ]]; then
+                        local job_elapsed=$((current_time - start_time))
+                        local job_mins=$((job_elapsed / 60))
+                        local job_secs=$((job_elapsed % 60))
+                        job_runtime="${job_mins}m${job_secs}s"
+                    fi
                     
                     if [[ -n "$job_id" && -n "$srr" ]]; then
                         if [[ -n "$current_file" && "$current_file" != "waiting..." ]]; then
                             # Only show current size if status file is fresh
                             if [[ "$is_fresh" == "true" ]]; then
                                 if [[ "$USE_COLORS" == "true" ]]; then
-                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GREEN}$current_size${NC})"
+                                    local progress_indicator=""
+                                    [[ -n "$progress_pct" && "$progress_pct" != "0" ]] && progress_indicator=" (${progress_pct}%)"
+                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC}${progress_indicator} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} ${GREEN}$current_size${NC} ${GRAY}[$job_runtime]${NC}"
                                 else
-                                    echo "  Job $job_id: $srr -> $step -> $current_file ($current_size)"
+                                    echo "  Job $job_id: $srr -> $step ($progress_pct%) -> $current_file ($current_size) [$job_runtime]"
                                 fi
                             else
                                 # Show stale data indicator when status file is old
                                 if [[ "$USE_COLORS" == "true" ]]; then
-                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} (${GRAY}$current_size [${file_age}s ago]${NC})"
+                                    echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}$current_file${NC} ${GRAY}$current_size [stale ${file_age}s]${NC}"
                                 else
-                                    echo "  Job $job_id: $srr -> $step -> $current_file ($current_size [${file_age}s ago])"
+                                    echo "  Job $job_id: $srr -> $step -> $current_file ($current_size [stale ${file_age}s])"
                                 fi
                             fi
                         else
                             if [[ "$USE_COLORS" == "true" ]]; then
-                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${ARROW_SYMBOL} ${YELLOW}starting...${NC}"
+                                echo -e "  ${GRAY}Job $job_id:${NC} ${BOLD}$srr${NC} ${ARROW_SYMBOL} ${CYAN}$step${NC} ${GRAY}[$job_runtime]${NC}"
                             else
-                                echo "  Job $job_id: $srr -> $step -> starting..."
+                                echo "  Job $job_id: $srr -> $step [$job_runtime]"
                             fi
                         fi
                     fi
@@ -149,7 +200,7 @@ show_parallel_progress() {
             last_completed=$completed
         fi
         
-        sleep 2
+        sleep 10
     done
     
     # Final status

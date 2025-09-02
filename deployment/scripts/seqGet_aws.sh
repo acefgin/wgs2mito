@@ -106,10 +106,13 @@ if ! initialize_sra; then
     exit 1
 fi
 
-# Configure SRA cache location
-if command -v vdb-config >/dev/null 2>&1; then
+# Configure SRA cache location (only if not already configured by container entrypoint)
+if command -v vdb-config >/dev/null 2>&1 && [[ -z "${VDB_CONFIG_NO_USER_SETTINGS:-}" ]]; then
     echo "Configuring SRA cache location: $SRA_CACHE"
     vdb-config --set /repository/user/main/public/root="$SRA_CACHE" >/dev/null 2>&1 || true
+else
+    echo "SRA cache configuration: Using container/environment settings"
+    echo "SRA cache location: $SRA_CACHE"
 fi
 
 # Check initial disk space (function now in tools_check.sh module)
@@ -165,6 +168,7 @@ export_parallel_environment() {
     # SRA environment variables
     export SRA_CACHEDIR NCBI_HOME VDB_ROOT NCBI_SETTINGS SRA_CACHE_DIR
     export SRA_NO_AUTO_DOWNLOAD NCBI_VDB_QUALITY
+    export VDB_CONFIG VDB_TEMPDIR NCBI_VDB_CACHE_SIZE NCBI_VDB_TMPDIR
 }
 
 export_parallel_environment

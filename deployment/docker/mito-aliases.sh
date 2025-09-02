@@ -7,7 +7,7 @@
 alias mito-run='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -27,7 +27,7 @@ alias mito-run-file='function _mito_run_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -47,7 +47,7 @@ alias mito-run-file='function _mito_run_file() {
 alias mito-interactive='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -66,7 +66,7 @@ alias mito-interactive='docker run -it --rm \
 alias mito-run-fast='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -76,6 +76,7 @@ alias mito-run-fast='docker run -d \
     -e USE_AWS_S3=1 \
     -e CALL_CONSENSUS=0 \
     -e MARKDUP=0 \
+    -e FAST_PATH_ONLY=1 \
     -e MIN_FREE_GB=20 \
     mito-pipeline-aws process /data/accession_lst.txt'
 
@@ -197,7 +198,7 @@ alias mito-run-legacy='docker run -d \
 alias mito-run-high='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=4 \
     -e THREADS_PER_JOB=8 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -216,7 +217,7 @@ alias mito-run-high='docker run -d \
 alias mito-run-conservative='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=2 \
     -e THREADS_PER_JOB=2 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -235,7 +236,7 @@ alias mito-run-conservative='docker run -d \
 alias mito-run-debug='docker run -it --rm \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=1 \
     -e THREADS_PER_JOB=1 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -254,7 +255,7 @@ alias mito-run-debug='docker run -it --rm \
 alias mito-run-mus='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -274,7 +275,7 @@ alias mito-run-mus='docker run -d \
 alias mito-run-cas='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -294,7 +295,7 @@ alias mito-run-cas='docker run -d \
 alias mito-run-dom='docker run -d \
     -v $(pwd)/data:/data:ro \
     -v $(pwd)/reference:/pipeline/reference:ro \
-    -v /mnt/data/results:/mnt/data/results:rw \
+    -v /mnt/data/results:/pipeline/results:rw \
     -e PARALLEL_JOBS=8 \
     -e THREADS_PER_JOB=4 \
     -e ENABLE_ALIGNMENT_MODE=true \
@@ -316,7 +317,7 @@ alias mito-run-mus-file='function _mito_run_mus_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -325,7 +326,7 @@ alias mito-run-mus-file='function _mito_run_mus_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -335,7 +336,7 @@ alias mito-run-cas-file='function _mito_run_cas_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -344,7 +345,7 @@ alias mito-run-cas-file='function _mito_run_cas_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -354,7 +355,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
     docker run -d \
         -v $(pwd)/data:/data:ro \
         -v $(pwd)/reference:/pipeline/reference:ro \
-        -v /mnt/data/results:/mnt/data/results:rw \
+        -v /mnt/data/results:/pipeline/results:rw \
         -e PARALLEL_JOBS=8 \
         -e THREADS_PER_JOB=4 \
         -e ENABLE_ALIGNMENT_MODE=true \
@@ -363,7 +364,7 @@ alias mito-run-dom-file='function _mito_run_dom_file() {
         -e ENABLE_SUBSPECIES_DETECTION=false \
         -e CALL_CONSENSUS=1 \
         -e MARKDUP=1 \
-        -e FAST_PATH_ONLY=0 \
+        -e FAST_PATH_ONLY=1 \
         -e MIN_FREE_GB=30 \
         -e MAX_RETRIES=3 \
         mito-pipeline-aws process "$1"; 
@@ -423,6 +424,7 @@ echo "  • Reference mounting: $(pwd)/reference mounted to /pipeline/reference"
 echo "  • Retry logic: 3 attempts with exponential backoff"
 echo "  • Disk monitoring: 30GB minimum free space by default"
 echo "  • Robust workers: Per-job temp directories with cleanup"
+echo "  • SRA toolkit temp: All temp files directed to mounted volume"
 echo ""
 echo "RECOMMENDED COMMANDS:"
 echo "  • For large datasets: mito-run-stream (fastest, 99% less bandwidth)"
