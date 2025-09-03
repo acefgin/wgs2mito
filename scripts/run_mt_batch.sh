@@ -24,8 +24,8 @@ debug_micromamba() {
     echo "  micromamba version: $(micromamba --version 2>/dev/null || echo 'ERROR')"
     echo "  micromamba location: $(which micromamba 2>/dev/null || echo 'NOT FOUND')"
     
-    # Handle MAMBA_ROOT_PREFIX safely
-    if [[ -n "${MAMBA_ROOT_PREFIX:-}" ]]; then
+    # Handle MAMBA_ROOT_PREFIX safely - avoid using it in parameter expansion
+    if [[ -v MAMBA_ROOT_PREFIX ]]; then
         echo "  MAMBA_ROOT_PREFIX: $MAMBA_ROOT_PREFIX"
     else
         echo "  MAMBA_ROOT_PREFIX: NOT SET"
@@ -167,7 +167,10 @@ fi
 log_info "Initializing micromamba shell hook..."
 HOOK_OUTPUT=$(micromamba shell hook --shell bash 2>&1)
 if [[ $? -eq 0 ]]; then
+    # Temporarily disable strict mode for hook evaluation
+    set +u
     eval "$HOOK_OUTPUT"
+    set -u
     log_success "Micromamba shell hook initialized"
 else
     log_error "Failed to initialize micromamba shell hook"
