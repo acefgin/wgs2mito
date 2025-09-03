@@ -121,7 +121,7 @@ run_one() {
   local DEPTH_TSV="$OUTDIR/${SRR}.depth.tsv"
   
   # Export environment variables for pipeline.sh
-  export PREFETCH_MAX_SIZE="100G"  # Allow large SRA files (must use "G" not "GB")
+  export PREFETCH_MAX_SIZE="20G"  # Allow large SRA files (must use "G" not "GB")
 
   echo "[$(date +'%F %T')] [$SRR] START (threads=$THREADS)"
 
