@@ -212,16 +212,21 @@ if [[ -n "$LOCAL_NVME" ]]; then
   fi
 fi
 
-# Workload-based scaling
-if [[ $TOTAL_SRRS -lt 10 ]]; then
-  # For small batches, use more threads per job
-  THREADS=6; JOBS=1
-  echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads"
-elif [[ $TOTAL_SRRS -gt 50 ]]; then
-  # For large batches, optimize for throughput but respect storage limits
-  THREADS=2
-  [[ $JOBS -gt 4 ]] && JOBS=4  # Cap at 4 for large batches
-  echo "Large batch detected ($TOTAL_SRRS samples): Using $JOBS jobs with $THREADS threads each"
+# Workload-based scaling - only apply if user didn't specify threads/jobs
+# Check if threads/jobs were manually specified
+if [[ "$@" != *"--threads"* && "$@" != *"--jobs"* ]]; then
+  if [[ $TOTAL_SRRS -lt 10 ]]; then
+    # For small batches, use more threads per job
+    THREADS=6; JOBS=1
+    echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads"
+  elif [[ $TOTAL_SRRS -gt 50 ]]; then
+    # For large batches, optimize for throughput but respect storage limits
+    THREADS=2
+    [[ $JOBS -gt 4 ]] && JOBS=4  # Cap at 4 for large batches
+    echo "Large batch detected ($TOTAL_SRRS samples): Using $JOBS jobs with $THREADS threads each"
+  fi
+else
+  echo "Using user-specified settings: $JOBS jobs with $THREADS threads each"
 fi
 
 echo "Final configuration: $JOBS parallel jobs, $THREADS threads per job"
