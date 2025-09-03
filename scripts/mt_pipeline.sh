@@ -325,43 +325,43 @@ if [[ ! -f "$BAM_SORT" ]]; then
   # Set temporary disk limit for fasterq-dump (in GB)
   export VDB_MBYTES_TO_CACHE=$((FASTERQ_DISK_LIMIT * 1024))
   
-  # For very large files, use streaming approach to avoid disk limits
-  log "Attempting FASTQ extraction for large SRA file"
+  # For very large files, bypass fasterq-dump and use legacy fastq-dump
+  log "Using legacy fastq-dump for large SRA file (bypasses disk limit issues)"
   
   # Clear any existing VDB configuration that might interfere
   unset VDB_CONFIG
   export NCBI_VDB_QUALITY=R  # Use raw quality scores to save space
   
-  # Try streaming approach first (no intermediate files)
-  log "Trying streaming sam-dump to FASTQ approach..."
-  if sam-dump --fastq --split-files "$SRR" > "$FASTQ_DIR/${SRR}.fastq" 2>>"$LOG"; then
-    log "Successfully extracted FASTQ using sam-dump streaming"
-    
-    # Check if we got paired-end data and split it
-    if [[ -s "$FASTQ_DIR/${SRR}.fastq" ]]; then
-      # Use awk to split paired FASTQ into separate files
-      awk 'NR%8<=4{print > "'$FASTQ_DIR'/'$SRR'_1.fastq"} NR%8>4{print > "'$FASTQ_DIR'/'$SRR'_2.fastq"}' "$FASTQ_DIR/${SRR}.fastq"
-      rm -f "$FASTQ_DIR/${SRR}.fastq"  # Remove original combined file
-    fi
-    
+  # Use legacy fastq-dump which doesn't have the same disk limit issues as fasterq-dump
+  log "Extracting FASTQ using legacy fastq-dump..."
+  
+  # Set TMPDIR environment variable for fastq-dump to use
+  export TMPDIR="$TMPDIR"
+  
+  if fastq-dump --split-files --outdir "$FASTQ_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
+    log "Successfully extracted FASTQ using legacy fastq-dump"
   else
-    log "sam-dump streaming failed, trying fasterq-dump with progressive limits..."
+    log "Legacy fastq-dump failed, trying sam-dump as fallback..."
     
-    # Try fasterq-dump with progressively smaller limits
-    for limit in 50 30 20 10; do
-      log "Trying fasterq-dump with ${limit}GB disk limit..."
-      if fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
-        --disk-limit ${limit}G --skip-technical --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
-        log "Successfully extracted FASTQ with ${limit}GB limit"
-        break
-      fi
+    # Fallback: Try sam-dump with direct FASTQ output
+    if sam-dump --fastq "$SRR" > "$FASTQ_DIR/${SRR}.fastq" 2>>"$LOG" && [[ -s "$FASTQ_DIR/${SRR}.fastq" ]]; then
+      log "Successfully extracted FASTQ using sam-dump, splitting paired reads..."
       
-      # If this was the last attempt, fail
-      if [[ $limit -eq 10 ]]; then
-        log "ERROR: All FASTQ extraction methods failed for $SRR"
-        exit 1
+      # Split paired reads if needed
+      if grep -q "/1$\|/2$" "$FASTQ_DIR/${SRR}.fastq" 2>/dev/null; then
+        # Split into paired files
+        awk '/^@.*\/1$/ {p=1} /^@.*\/2$/ {p=2} /^@/ && !/\/[12]$/ {p=1} p==1 {print > "'$FASTQ_DIR'/'$SRR'_1.fastq"} p==2 {print > "'$FASTQ_DIR'/'$SRR'_2.fastq"}' "$FASTQ_DIR/${SRR}.fastq"
+        rm -f "$FASTQ_DIR/${SRR}.fastq"
+        log "Split paired FASTQ file into _1.fastq and _2.fastq"
+      else
+        # Single-end, just rename
+        mv "$FASTQ_DIR/${SRR}.fastq" "$FASTQ_DIR/${SRR}_1.fastq"
+        log "Single-end FASTQ extracted as ${SRR}_1.fastq"
       fi
-    done
+    else
+      log "ERROR: All FASTQ extraction methods failed for $SRR"
+      exit 1
+    fi
   fi
     
   log_timing "Completed FASTQ conversion"
