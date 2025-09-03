@@ -122,12 +122,6 @@ run_one() {
   
   # Export environment variables for pipeline.sh
   export PREFETCH_MAX_SIZE="100G"  # Allow large SRA files (must use "G" not "GB")
-  
-  # Ensure NVMe paths are set up for this job (critical for large files)
-  if [[ -n "$LOCAL_NVME" ]]; then
-    export TMPDIR="$job_tmpdir"
-    log "Using NVMe temporary directory: $TMPDIR"
-  fi
 
   echo "[$(date +'%F %T')] [$SRR] START (threads=$THREADS)"
 
