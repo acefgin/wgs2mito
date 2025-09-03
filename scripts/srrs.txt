@@ -1,7 +1,16 @@
 # Example SRRs for mouse mito pipeline testing
 # Lines starting with '#' are ignored by mt_batch.sh
 
-SRR065775      # Mus musculus, Illumina GAII, ~500MB SRA
-SRR7235782     # Mus musculus MNase-seq, NextSeq 500, compact run
-ERR5095043     # Mus musculus, NextSeq 500, ~300–600MB
-ERR11769273    # Mus musculus, NextSeq 500, ~800MB (slightly bigger test case)
+#SRR065775      # Mus musculus, Illumina GAII, ~500MB SRA
+#SRR7235782     # Mus musculus MNase-seq, NextSeq 500, compact run
+#ERR5095043     # Mus musculus, NextSeq 500, ~300–600MB
+#ERR11769273    # Mus musculus, NextSeq 500, ~800MB (slightly bigger test case)
+
+DRR271608
+DRR271611
+DRR271614
+DRR271615
+DRR271617
+DRR271619
+DRR271621
+DRR271623

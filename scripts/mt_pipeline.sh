@@ -18,9 +18,26 @@ REF="${2:?Path to mitochondrial reference FASTA required}"
 OUTDIR="${3:?Output directory required}"
 THREADS="${4:-8}"
 
-mkdir -p "$OUTDIR"/{tmp,bam,vcf,consensus,logs,fastq}
+mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs}
+# Use separate tmp structure - prefer local NVMe if available
 : "${TMPDIR:=$OUTDIR/tmp}"
+mkdir -p "$TMPDIR"
 LOG="$OUTDIR/logs/${SRR}.log"
+
+# Storage optimization: Clean up any leftover temp files from previous runs
+cleanup_temp_files() {
+  local temp_pattern="$1"
+  local description="$2"
+  if [[ -n "$(find "$TMPDIR" -name "$temp_pattern" -type f 2>/dev/null)" ]]; then
+    local size=$(du -sh "$TMPDIR"/*"$temp_pattern"* 2>/dev/null | awk '{sum+=$1} END{print sum}' || echo "0")
+    log "Cleaning up leftover $description files ($size)"
+    find "$TMPDIR" -name "$temp_pattern" -type f -delete 2>/dev/null || true
+  fi
+}
+
+# Clean up any leftover files from previous runs
+cleanup_temp_files "fasterq.tmp*" "fasterq temporary"
+cleanup_temp_files "*${SRR}*" "previous run temporary"
 
 # ---------- timing setup ---------------------------------------------------
 START_TIME=$(date +%s)
@@ -271,29 +288,52 @@ fi
 if [[ ! -f "$BAM_SORT" ]]; then
   log "Falling back to FASTQ + minimap2 alignment."
   log_timing "Starting FASTQ fallback process"
-  mkdir -p "$OUTDIR/sra_cache"
+  
+  # Use local NVMe for SRA cache and FASTQ processing to minimize EBS usage
+  SRA_CACHE_DIR="${TMPDIR}/sra_cache"
+  FASTQ_DIR="${TMPDIR}/fastq"
+  mkdir -p "$SRA_CACHE_DIR" "$FASTQ_DIR"
+  
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
   
   log_timing "Starting prefetch download"
-  prefetch -p -O "$OUTDIR/sra_cache" --max-size 20G $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
+  prefetch -p -O "$SRA_CACHE_DIR" --max-size 20G $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
   log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
   log_timing "Starting FASTQ conversion"
-  fasterq-dump --threads "$THREADS" --temp "$OUTDIR/tmp" --outdir "$OUTDIR/fastq" "$SRR" 2>&1 | tee -a "$LOG"
+  fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" "$SRR" 2>&1 | tee -a "$LOG"
   log_timing "Completed FASTQ conversion"
+  
+  # Clean up SRA cache immediately after FASTQ extraction
+  log "Cleaning up SRA cache ($(du -sh "$SRA_CACHE_DIR" 2>/dev/null | cut -f1 || echo "unknown"))"
+  rm -rf "$SRA_CACHE_DIR"
 
-  R1="$OUTDIR/fastq/${SRR}_1.fastq"; R2="$OUTDIR/fastq/${SRR}_2.fastq"
-  if [[ -f "$R1" && -f "$R2" ]]; then PAIRED=1; else PAIRED=0; R1="$OUTDIR/fastq/${SRR}.fastq"; fi
+  R1="$FASTQ_DIR/${SRR}_1.fastq"; R2="$FASTQ_DIR/${SRR}_2.fastq"
+  if [[ -f "$R1" && -f "$R2" ]]; then PAIRED=1; else PAIRED=0; R1="$FASTQ_DIR/${SRR}.fastq"; fi
 
-  log "Aligning to mt reference with minimap2"
+  log "Aligning to mt reference with minimap2 (streaming mode)"
   log_timing "Starting minimap2 alignment"
+  
+  # Storage optimization: Stream alignment directly without intermediate SAM
+  # Use process substitution to minimize temporary file usage
   if [[ $PAIRED -eq 1 ]]; then
-    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+    # For paired-end: stream both files through minimap2 and directly to samtools sort
+    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
+      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
-    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" | samtools sort -@ "$THREADS" -o "$BAM_SORT"
+    # For single-end: same streaming approach
+    minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
+      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
+  
+  # Clean up FASTQ files immediately after alignment starts (they're already read into memory)
+  FASTQ_SIZE=$(du -sh "$FASTQ_DIR" 2>/dev/null | cut -f1 || echo "unknown")
+  log "Cleaning up FASTQ files ($FASTQ_SIZE)"
+  rm -rf "$FASTQ_DIR"
+  
   samtools index "$BAM_SORT"
+  
   EXTRACT_MODE="fastq"
   log_timing "Completed FASTQ fallback process"
 fi
@@ -322,6 +362,20 @@ bcftools consensus -f "$ALIAS_REF" "$OUTDIR/vcf/${SRR}.variants.bcf" > "$OUTDIR/
 sed -i "1s/^>.*/>${SRR}/" "$OUTDIR/consensus/${SRR}.consensus.fasta"
 log_timing "Completed consensus generation"
 
+# ---------- FINAL CLEANUP --------------------------------------------------
+log "Performing final cleanup of temporary files"
+TEMP_SIZE_BEFORE=$(du -sh "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+
+# Clean up any remaining temporary files for this SRR
+find "$TMPDIR" -name "*${SRR}*" -type f -delete 2>/dev/null || true
+find "$TMPDIR" -name "fasterq.tmp*" -type f -delete 2>/dev/null || true
+
+# Clean up empty directories
+find "$TMPDIR" -type d -empty -delete 2>/dev/null || true
+
+TEMP_SIZE_AFTER=$(du -sh "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+log "Temporary storage cleanup: $TEMP_SIZE_BEFORE -> $TEMP_SIZE_AFTER"
+
 # ---------- PIPELINE COMPLETION SUMMARY ------------------------------------
 END_TIME=$(date +%s)
 END_TIME_READABLE=$(date +'%F %T')
@@ -330,9 +384,15 @@ TOTAL_HOURS=$((TOTAL_ELAPSED / 3600))
 TOTAL_MINUTES=$(((TOTAL_ELAPSED % 3600) / 60))
 TOTAL_SECONDS=$((TOTAL_ELAPSED % 60))
 
+# Calculate final output sizes
+BAM_SIZE=$(stat -c%s "$BAM_SORT" 2>/dev/null | numfmt --to=iec || echo "unknown")
+VCF_SIZE=$(stat -c%s "$OUTDIR/vcf/${SRR}.variants.vcf.gz" 2>/dev/null | numfmt --to=iec || echo "unknown")
+CONSENSUS_SIZE=$(stat -c%s "$OUTDIR/consensus/${SRR}.consensus.fasta" 2>/dev/null | numfmt --to=iec || echo "unknown")
+
 log "=========================================="
 log "PIPELINE COMPLETED for $SRR"
 log "End time: $END_TIME_READABLE"
 log "Extraction mode: $EXTRACT_MODE"
+log "Output sizes: BAM=$BAM_SIZE, VCF=$VCF_SIZE, Consensus=$CONSENSUS_SIZE"
 printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" | tee -a "$LOG" >&2
 log "=========================================="

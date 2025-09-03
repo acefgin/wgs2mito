@@ -37,7 +37,8 @@ if [[ ! -x "$PIPELINE" ]]; then
   exit 1
 fi
 
-mkdir -p "$OUTDIR"/{logs,tmp,bam,vcf,consensus,fastq}
+mkdir -p "$OUTDIR"/{logs,tmp,bam,vcf,consensus}
+# Note: fastq directory removed - FASTQ files will be stored in temporary locations only
 
 # AWS m7gd.2xlarge: Use local NVMe SSD for high-speed temporary operations
 # Check for user-specified mount point first, then fallback options
@@ -45,15 +46,30 @@ LOCAL_NVME=""
 for nvme_path in "/mnt/data" "/mnt" "/tmp"; do
   if [[ -d "$nvme_path" && -w "$nvme_path" ]]; then
     # Check if it's actually high-performance storage
-    local fs_type device_info
+    local fs_type device_info available_space_gb
     fs_type=$(df -T "$nvme_path" | tail -1 | awk '{print $2}')
     device_info=$(df "$nvme_path" | tail -1 | awk '{print $1}')
+    available_space_gb=$(df -BG "$nvme_path" | tail -1 | awk '{print int($4)}')
     
     # Prefer /mnt/data (user-specified NVMe mount) or detect NVMe devices
     if [[ "$nvme_path" == "/mnt/data" ]] || [[ "$device_info" =~ nvme ]] || [[ "$fs_type" =~ ^(xfs|ext4)$ && $(stat -f -c %a "$nvme_path") -gt 1000000 ]]; then
+      # Check if we have enough space for batch processing (estimate 100GB per concurrent job)
+      local required_space_gb=$((JOBS * 100))
+      if [[ $available_space_gb -lt $required_space_gb ]]; then
+        echo "WARNING: Limited NVMe space ($available_space_gb GB available, $required_space_gb GB recommended for $JOBS jobs)"
+        echo "Consider reducing --jobs parameter or increasing storage"
+      fi
+      
       LOCAL_NVME="$nvme_path/mt_batch_$$"
       mkdir -p "$LOCAL_NVME"
-      echo "Using local NVMe storage for temporary files: $LOCAL_NVME (device: $device_info, fs: $fs_type)"
+      echo "Using local NVMe storage for temporary files: $LOCAL_NVME (device: $device_info, fs: $fs_type, available: ${available_space_gb}GB)"
+      
+      # Performance hint based on filesystem
+      if [[ "$fs_type" == "ext4" ]]; then
+        echo "  💡 Note: XFS filesystem provides 15-30% better performance for genomics workloads"
+      elif [[ "$fs_type" == "xfs" ]]; then
+        echo "  ✓ Optimized XFS filesystem detected"
+      fi
       break
     fi
   fi
@@ -137,8 +153,12 @@ run_one() {
     exit_code=0
   fi
   
-  # Clean up job-specific temp directory
-  [[ -n "$LOCAL_NVME" && -d "$job_tmpdir" ]] && rm -rf "$job_tmpdir"
+  # Clean up job-specific temp directory and report storage usage
+  if [[ -n "$LOCAL_NVME" && -d "$job_tmpdir" ]]; then
+    local temp_size=$(du -sh "$job_tmpdir" 2>/dev/null | cut -f1 || echo "0")
+    echo "[$(date +'%F %T')] [$SRR] Cleaning up temp directory ($temp_size)"
+    rm -rf "$job_tmpdir"
+  fi
   end_ts=$(date +%s)
   elapsed=$(( end_ts - start_ts ))
 
@@ -177,17 +197,35 @@ echo "Resource allocation: ${JOBS} jobs × ${THREADS} threads × ~${RAM_PER_JOB_
 # header (once)
 [[ -f "$SUMMARY" ]] || printf "SRR\tMode\tExitStatus\tElapsedSec\tBAM_Bytes\tReads\tMeanDepth\n" > "$SUMMARY"
 
-# AWS m7gd.2xlarge: Intelligent job scaling based on workload
+# AWS m7gd.2xlarge: Intelligent job scaling based on workload and storage
 TOTAL_SRRS=$(parse_srrs | wc -l)
+
+# Storage-aware job scaling
+if [[ -n "$LOCAL_NVME" ]]; then
+  NVME_AVAILABLE_GB=$(df -BG "$LOCAL_NVME" | tail -1 | awk '{print int($4)}')
+  # Each job needs ~100GB for large samples, 50GB for typical samples
+  MAX_STORAGE_JOBS=$((NVME_AVAILABLE_GB / 75))  # Conservative estimate
+  
+  if [[ $MAX_STORAGE_JOBS -lt $JOBS ]]; then
+    echo "Storage constraint: Reducing jobs from $JOBS to $MAX_STORAGE_JOBS (${NVME_AVAILABLE_GB}GB available)"
+    JOBS=$MAX_STORAGE_JOBS
+    [[ $JOBS -lt 1 ]] && JOBS=1
+  fi
+fi
+
+# Workload-based scaling
 if [[ $TOTAL_SRRS -lt 10 ]]; then
   # For small batches, use more threads per job
   THREADS=6; JOBS=1
   echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads"
 elif [[ $TOTAL_SRRS -gt 50 ]]; then
-  # For large batches, optimize for throughput
-  THREADS=2; JOBS=4
-  echo "Large batch detected ($TOTAL_SRRS samples): Using 4 jobs with 2 threads each"
+  # For large batches, optimize for throughput but respect storage limits
+  THREADS=2
+  [[ $JOBS -gt 4 ]] && JOBS=4  # Cap at 4 for large batches
+  echo "Large batch detected ($TOTAL_SRRS samples): Using $JOBS jobs with $THREADS threads each"
 fi
+
+echo "Final configuration: $JOBS parallel jobs, $THREADS threads per job"
 
 # Cleanup function for local NVMe
 cleanup_nvme() {
