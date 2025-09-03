@@ -295,7 +295,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   mkdir -p "$SRA_CACHE_DIR" "$FASTQ_DIR"
   
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
-  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"100G"}  # Increased from 20G to handle large files
+  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"20G"}  # Increased from 20G to handle large files
   
   log_timing "Starting prefetch download"
   prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
@@ -311,6 +311,12 @@ if [[ ! -f "$BAM_SORT" ]]; then
   # Set disk limit to 90% of available space (or use environment variable if set)
   FASTERQ_DISK_LIMIT=${FASTERQ_DISK_LIMIT:-$((AVAILABLE_SPACE_GB * 90 / 100))}
   
+  # Cap at 200GB - fasterq-dump has a maximum limit around 200-250GB
+  if [[ $FASTERQ_DISK_LIMIT -gt 200 ]]; then
+    FASTERQ_DISK_LIMIT=200
+    log "Capping disk limit to 200GB (fasterq-dump maximum)"
+  fi
+  
   # Minimum 50GB required, warn if less
   if [[ $FASTERQ_DISK_LIMIT -lt 50 ]]; then
     log "WARNING: Limited disk space for FASTQ conversion (${FASTERQ_DISK_LIMIT}GB). 50GB+ recommended."
@@ -320,8 +326,17 @@ if [[ ! -f "$BAM_SORT" ]]; then
   export VDB_MBYTES_TO_CACHE=$((FASTERQ_DISK_LIMIT * 1024))
   
   # Run fasterq-dump with disk limit settings
-  fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
-    --disk-limit ${FASTERQ_DISK_LIMIT}G "$SRR" 2>&1 | tee -a "$LOG"
+  log "Running fasterq-dump with ${FASTERQ_DISK_LIMIT}GB disk limit"
+  
+  # Try with disk limit first
+  if ! fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
+    --disk-limit ${FASTERQ_DISK_LIMIT}G "$SRR" 2>&1 | tee -a "$LOG"; then
+    
+    log "fasterq-dump with disk limit failed, trying without disk limit..."
+    # If that fails, try without disk limit (let it use all available space)
+    fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
+      "$SRR" 2>&1 | tee -a "$LOG"
+  fi
     
   log_timing "Completed FASTQ conversion"
   
