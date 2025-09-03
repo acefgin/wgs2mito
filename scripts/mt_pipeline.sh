@@ -239,7 +239,9 @@ fi
 # ---------- STEP 2: fallback to FASTQ + minimap2 if needed ------------------
 if [[ ! -f "$BAM_SORT" ]]; then
   log "Falling back to FASTQ + minimap2 alignment."
-  prefetch -p --max-size 150G "$SRR" 2>&1 | tee -a "$LOG" || true
+  mkdir -p "$OUTDIR/sra_cache"
+  PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
+  prefetch -p -O "$OUTDIR/sra_cache" --max-size 150G $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
 
   log "Converting to FASTQ (fasterq-dump)"
   fasterq-dump --threads "$THREADS" --temp "$OUTDIR/tmp" --outdir "$OUTDIR/fastq" "$SRR" 2>&1 | tee -a "$LOG"
