@@ -46,7 +46,6 @@ LOCAL_NVME=""
 for nvme_path in "/mnt/data" "/mnt" "/tmp"; do
   if [[ -d "$nvme_path" && -w "$nvme_path" ]]; then
     # Check if it's actually high-performance storage
-    local fs_type device_info available_space_gb
     fs_type=$(df -T "$nvme_path" | tail -1 | awk '{print $2}')
     device_info=$(df "$nvme_path" | tail -1 | awk '{print $1}')
     available_space_gb=$(df -BG "$nvme_path" | tail -1 | awk '{print int($4)}')
@@ -54,7 +53,7 @@ for nvme_path in "/mnt/data" "/mnt" "/tmp"; do
     # Prefer /mnt/data (user-specified NVMe mount) or detect NVMe devices
     if [[ "$nvme_path" == "/mnt/data" ]] || [[ "$device_info" =~ nvme ]] || [[ "$fs_type" =~ ^(xfs|ext4)$ && $(stat -f -c %a "$nvme_path") -gt 1000000 ]]; then
       # Check if we have enough space for batch processing (estimate 100GB per concurrent job)
-      local required_space_gb=$((JOBS * 100))
+      required_space_gb=$((JOBS * 100))
       if [[ $available_space_gb -lt $required_space_gb ]]; then
         echo "WARNING: Limited NVMe space ($available_space_gb GB available, $required_space_gb GB recommended for $JOBS jobs)"
         echo "Consider reducing --jobs parameter or increasing storage"
