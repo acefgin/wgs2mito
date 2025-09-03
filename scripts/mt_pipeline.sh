@@ -22,8 +22,20 @@ mkdir -p "$OUTDIR"/{tmp,bam,vcf,consensus,logs,fastq}
 : "${TMPDIR:=$OUTDIR/tmp}"
 LOG="$OUTDIR/logs/${SRR}.log"
 
+# ---------- timing setup ---------------------------------------------------
+START_TIME=$(date +%s)
+START_TIME_READABLE=$(date +'%F %T')
+
 # ---------- small utils ----------------------------------------------------
 log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
+log_timing() {
+    local current_time=$(date +%s)
+    local elapsed=$((current_time - START_TIME))
+    local hours=$((elapsed / 3600))
+    local minutes=$(((elapsed % 3600) / 60))
+    local seconds=$((elapsed % 60))
+    printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" | tee -a "$LOG" >&2
+}
 require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' not found" >&2; exit 127; }; done; }
 
 # ---------- enhanced alignment availability check via NCBI data-access -----
@@ -160,6 +172,15 @@ index_ref() {
 
 require prefetch fasterq-dump sam-dump samtools minimap2 bcftools
 
+# ---------- pipeline start -------------------------------------------------
+log "=========================================="
+log "PIPELINE START for $SRR"
+log "Start time: $START_TIME_READABLE"
+log "Reference: $REF"
+log "Output directory: $OUTDIR"
+log "Threads: $THREADS"
+log "=========================================="
+
 index_ref
 ALIAS_REF="$OUTDIR/tmp/ref_chrM.fasta"; [[ -f "$ALIAS_REF" ]] || ALIAS_REF="$REF"
 
@@ -167,14 +188,17 @@ BAM_SORT="$OUTDIR/bam/${SRR}.mt.sorted.bam"
 
 # ---------- STEP 0: use the data-access page to decide the branch ----------
 log "Probing alignment availability via NCBI data-access page…"
+log_timing "Starting alignment availability check"
 ALIGN_AVAIL=1
 if check_data_access_page "$SRR"; then
   ALIGN_AVAIL=0
 fi
+log_timing "Completed alignment availability check"
 
 # ---------- STEP 1: try sam-dump aligned-region if alignment seems present --
 if [[ $ALIGN_AVAIL -eq 0 ]]; then
   log "Attempting direct mito extraction via sam-dump (aligned runs)…"
+  log_timing "Starting sam-dump extraction"
   set +e
   REGION_NAME="$(detect_mito_region)"
   DETECT_RC=$?
@@ -186,20 +210,24 @@ if [[ $ALIGN_AVAIL -eq 0 ]]; then
       | samtools sort -@ "$THREADS" -o "$BAM_SORT"
     samtools index "$BAM_SORT"
     EXTRACT_MODE="sam-dump"
+    log_timing "Completed sam-dump extraction successfully"
   else
     log "Could not detect mito contig name via sam-dump probe."
     EXTRACT_MODE="unknown-aligned"
+    log_timing "sam-dump extraction failed - no mito region detected"
   fi
 else
   EXTRACT_MODE="unaligned"
+  log_timing "Skipping sam-dump - no alignment data detected"
 fi
 
 # ---------- (optional) STEP 1b: try streaming BAM/CRAM from S3/HTTPS -------
-# If data-access page exposed URLs and sam-dump didn’t succeed, try to stream.
+# If data-access page exposed URLs and sam-dump didn't succeed, try to stream.
 if [[ "${EXTRACT_MODE}" == "unknown-aligned" ]]; then
   VAR_NAME="S3_URLS_${SRR//-/_}"; S3_LIST="${!VAR_NAME:-}"
   if [[ -n "$S3_LIST" ]]; then
     log "Trying to stream alignment from data-access URLs…"
+    log_timing "Starting S3/HTTPS streaming attempt"
     # pick the first BAM/CRAM and (if present) its index
     IFS=' ' read -r -a URLS <<< "$S3_LIST"
     BAM_URL=""; BAI_URL=""
@@ -227,11 +255,14 @@ if [[ "${EXTRACT_MODE}" == "unknown-aligned" ]]; then
           | samtools sort -@ "$THREADS" -o "$BAM_SORT"
         samtools index "$BAM_SORT"
         EXTRACT_MODE="bam-stream"
+        log_timing "Completed S3/HTTPS streaming successfully"
       else
         log "Could not identify mito contig in streamed header; will fall back to FASTQ."
+        log_timing "S3/HTTPS streaming failed - no mito contig found"
       fi
     else
       log "No BAM/CRAM URL found on data-access page."
+      log_timing "S3/HTTPS streaming failed - no URLs found"
     fi
   fi
 fi
@@ -239,17 +270,24 @@ fi
 # ---------- STEP 2: fallback to FASTQ + minimap2 if needed ------------------
 if [[ ! -f "$BAM_SORT" ]]; then
   log "Falling back to FASTQ + minimap2 alignment."
+  log_timing "Starting FASTQ fallback process"
   mkdir -p "$OUTDIR/sra_cache"
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
-  prefetch -p -O "$OUTDIR/sra_cache" --max-size 150G $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
+  
+  log_timing "Starting prefetch download"
+  prefetch -p -O "$OUTDIR/sra_cache" --max-size 20G $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
+  log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
+  log_timing "Starting FASTQ conversion"
   fasterq-dump --threads "$THREADS" --temp "$OUTDIR/tmp" --outdir "$OUTDIR/fastq" "$SRR" 2>&1 | tee -a "$LOG"
+  log_timing "Completed FASTQ conversion"
 
   R1="$OUTDIR/fastq/${SRR}_1.fastq"; R2="$OUTDIR/fastq/${SRR}_2.fastq"
   if [[ -f "$R1" && -f "$R2" ]]; then PAIRED=1; else PAIRED=0; R1="$OUTDIR/fastq/${SRR}.fastq"; fi
 
   log "Aligning to mt reference with minimap2"
+  log_timing "Starting minimap2 alignment"
   if [[ $PAIRED -eq 1 ]]; then
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" | samtools sort -@ "$THREADS" -o "$BAM_SORT"
   else
@@ -257,24 +295,44 @@ if [[ ! -f "$BAM_SORT" ]]; then
   fi
   samtools index "$BAM_SORT"
   EXTRACT_MODE="fastq"
+  log_timing "Completed FASTQ fallback process"
 fi
 
 # ---------- STEP 3: QC, variants, consensus --------------------------------
 log "Computing depth"
+log_timing "Starting QC and analysis phase"
 samtools depth -aa "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
 samtools flagstat "$BAM_SORT" > "$OUTDIR/logs/${SRR}.flagstat.txt"
 samtools idxstats "$BAM_SORT" > "$OUTDIR/logs/${SRR}.idxstats.txt"
+log_timing "Completed depth and stats computation"
 
 log "Calling variants (bcftools mpileup+call)"
+log_timing "Starting variant calling"
 bcftools mpileup -f "$ALIAS_REF" -Ou "$BAM_SORT" \
   | bcftools call -mv -Ob -o "$OUTDIR/vcf/${SRR}.variants.bcf"
 bcftools index "$OUTDIR/vcf/${SRR}.variants.bcf"
 bcftools view "$OUTDIR/vcf/${SRR}.variants.bcf" -Oz -o "$OUTDIR/vcf/${SRR}.variants.vcf.gz"
 bcftools index "$OUTDIR/vcf/${SRR}.variants.vcf.gz"
+log_timing "Completed variant calling"
 
 log "Building consensus (header = accession ID)"
+log_timing "Starting consensus generation"
 # Write consensus, then force header to be exactly >$SRR
 bcftools consensus -f "$ALIAS_REF" "$OUTDIR/vcf/${SRR}.variants.bcf" > "$OUTDIR/consensus/${SRR}.consensus.fasta"
 sed -i "1s/^>.*/>${SRR}/" "$OUTDIR/consensus/${SRR}.consensus.fasta"
+log_timing "Completed consensus generation"
 
-log "DONE. Mode=${EXTRACT_MODE}"
+# ---------- PIPELINE COMPLETION SUMMARY ------------------------------------
+END_TIME=$(date +%s)
+END_TIME_READABLE=$(date +'%F %T')
+TOTAL_ELAPSED=$((END_TIME - START_TIME))
+TOTAL_HOURS=$((TOTAL_ELAPSED / 3600))
+TOTAL_MINUTES=$(((TOTAL_ELAPSED % 3600) / 60))
+TOTAL_SECONDS=$((TOTAL_ELAPSED % 60))
+
+log "=========================================="
+log "PIPELINE COMPLETED for $SRR"
+log "End time: $END_TIME_READABLE"
+log "Extraction mode: $EXTRACT_MODE"
+printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" | tee -a "$LOG" >&2
+log "=========================================="

@@ -14,8 +14,9 @@ LIST="$1"; shift
 REF="$1"; shift
 OUTDIR="$1"; shift
 
-THREADS=8
-JOBS=2
+# AWS m7gd.2xlarge optimized defaults (8 vCPUs, 32GB RAM)
+THREADS=4  # 4 threads per job allows 2 jobs to use all 8 vCPUs
+JOBS=2     # Start conservative, can increase to 4 for I/O bound workloads
 RESUME=0
 DRYRUN=0
 
@@ -37,8 +38,29 @@ if [[ ! -x "$PIPELINE" ]]; then
 fi
 
 mkdir -p "$OUTDIR"/{logs,tmp,bam,vcf,consensus,fastq}
+
+# AWS m7gd.2xlarge: Use local NVMe SSD for high-speed temporary operations
+# Check for user-specified mount point first, then fallback options
+LOCAL_NVME=""
+for nvme_path in "/mnt/data" "/mnt" "/tmp"; do
+  if [[ -d "$nvme_path" && -w "$nvme_path" ]]; then
+    # Check if it's actually high-performance storage
+    local fs_type device_info
+    fs_type=$(df -T "$nvme_path" | tail -1 | awk '{print $2}')
+    device_info=$(df "$nvme_path" | tail -1 | awk '{print $1}')
+    
+    # Prefer /mnt/data (user-specified NVMe mount) or detect NVMe devices
+    if [[ "$nvme_path" == "/mnt/data" ]] || [[ "$device_info" =~ nvme ]] || [[ "$fs_type" =~ ^(xfs|ext4)$ && $(stat -f -c %a "$nvme_path") -gt 1000000 ]]; then
+      LOCAL_NVME="$nvme_path/mt_batch_$$"
+      mkdir -p "$LOCAL_NVME"
+      echo "Using local NVMe storage for temporary files: $LOCAL_NVME (device: $device_info, fs: $fs_type)"
+      break
+    fi
+  fi
+done
+
 SUMMARY="$OUTDIR/run_summary.tsv"
-LOCKFILE="$OUTDIR/tmp/summary.lock"
+LOCKFILE="${LOCAL_NVME:-$OUTDIR/tmp}/summary.lock"
 
 # ----- helpers -----
 have_flock=0
@@ -100,11 +122,23 @@ run_one() {
 
   local start_ts end_ts elapsed exit_code mode bam_bytes="NA" reads="NA" mean_depth="NA"
   start_ts=$(date +%s)
+  
+  # AWS m7gd.2xlarge: Set TMPDIR to local NVMe if available for this job
+  local job_tmpdir="$OUTDIR/tmp"
+  if [[ -n "$LOCAL_NVME" ]]; then
+    job_tmpdir="$LOCAL_NVME/${SRR}_tmp"
+    mkdir -p "$job_tmpdir"
+    export TMPDIR="$job_tmpdir"
+  fi
+  
   if ! bash "$PIPELINE" "$SRR" "$REF" "$OUTDIR" "$THREADS"; then
     exit_code=$?
   else
     exit_code=0
   fi
+  
+  # Clean up job-specific temp directory
+  [[ -n "$LOCAL_NVME" && -d "$job_tmpdir" ]] && rm -rf "$job_tmpdir"
   end_ts=$(date +%s)
   elapsed=$(( end_ts - start_ts ))
 
@@ -131,12 +165,41 @@ run_one() {
 
 # export for subshells (not strictly needed with pure bash here, but harmless)
 export -f run_one append_summary summary_has_srr
-export OUTDIR REF THREADS RESUME DRYRUN SUMMARY LOCKFILE
+export OUTDIR REF THREADS RESUME DRYRUN SUMMARY LOCKFILE LOCAL_NVME
+
+# AWS m7gd.2xlarge: Memory management - estimate memory per job
+TOTAL_RAM_GB=32
+SYSTEM_RESERVE_GB=4
+AVAILABLE_RAM_GB=$((TOTAL_RAM_GB - SYSTEM_RESERVE_GB))
+RAM_PER_JOB_GB=$((AVAILABLE_RAM_GB / JOBS))
+echo "Resource allocation: ${JOBS} jobs × ${THREADS} threads × ~${RAM_PER_JOB_GB}GB RAM per job"
 
 # header (once)
 [[ -f "$SUMMARY" ]] || printf "SRR\tMode\tExitStatus\tElapsedSec\tBAM_Bytes\tReads\tMeanDepth\n" > "$SUMMARY"
 
+# AWS m7gd.2xlarge: Intelligent job scaling based on workload
+TOTAL_SRRS=$(parse_srrs | wc -l)
+if [[ $TOTAL_SRRS -lt 10 ]]; then
+  # For small batches, use more threads per job
+  THREADS=6; JOBS=1
+  echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads"
+elif [[ $TOTAL_SRRS -gt 50 ]]; then
+  # For large batches, optimize for throughput
+  THREADS=2; JOBS=4
+  echo "Large batch detected ($TOTAL_SRRS samples): Using 4 jobs with 2 threads each"
+fi
+
+# Cleanup function for local NVMe
+cleanup_nvme() {
+  if [[ -n "$LOCAL_NVME" && -d "$LOCAL_NVME" ]]; then
+    echo "Cleaning up local NVMe temporary directory: $LOCAL_NVME"
+    rm -rf "$LOCAL_NVME"
+  fi
+}
+trap cleanup_nvme EXIT
+
 echo "Starting batch: LIST=$LIST  REF=$REF  OUTDIR=$OUTDIR  THREADS=$THREADS  JOBS=$JOBS  RESUME=$RESUME  DRYRUN=$DRYRUN"
+echo "Total samples to process: $TOTAL_SRRS"
 
 # ----- simple semaphore for parallelism -----
 # Create JOBS tokens in a fifo; each background job takes one token and returns it at end.
