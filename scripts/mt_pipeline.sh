@@ -325,41 +325,78 @@ if [[ ! -f "$BAM_SORT" ]]; then
   # Set temporary disk limit for fasterq-dump (in GB)
   export VDB_MBYTES_TO_CACHE=$((FASTERQ_DISK_LIMIT * 1024))
   
-  # For very large files, bypass fasterq-dump and use legacy fastq-dump
-  log "Using legacy fastq-dump for large SRA file (bypasses disk limit issues)"
+  # Use fasterq-dump with proper NVMe disk management to avoid space issues
+  log "Using fasterq-dump with NVMe storage optimization"
+  
+  # Clean up any stale temp files from failed runs
+  rm -rf "$TMPDIR"/fasterq.tmp.* 2>/dev/null || true
   
   # Clear any existing VDB configuration that might interfere
   unset VDB_CONFIG
   export NCBI_VDB_QUALITY=R  # Use raw quality scores to save space
   
-  # Use legacy fastq-dump which doesn't have the same disk limit issues as fasterq-dump
-  log "Extracting FASTQ using legacy fastq-dump..."
+  # Check available space before starting
+  NVME_FREE_GB=$(df -BG "$TMPDIR" | tail -1 | awk '{print int($4)}')
+  log "Available NVMe space: ${NVME_FREE_GB}GB (need ~400GB for 60GB+ samples)"
   
-  # Set TMPDIR environment variable for fastq-dump to use
-  export TMPDIR="$TMPDIR"
+  # Warn if space might be tight
+  if [[ $NVME_FREE_GB -lt 400 ]]; then
+    log "WARNING: Limited NVMe space (${NVME_FREE_GB}GB). May need to reduce threads or use single-step approach."
+  fi
   
-  if fastq-dump --split-files --outdir "$FASTQ_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
-    log "Successfully extracted FASTQ using legacy fastq-dump"
-  else
-    log "Legacy fastq-dump failed, trying sam-dump as fallback..."
+  # Use fasterq-dump directly (one-step, no .sra left behind)
+  log "Extracting FASTQ using fasterq-dump (one-step approach)..."
+  
+  # Adjust threads based on available space
+  local FASTQ_THREADS="$THREADS"
+  if [[ $NVME_FREE_GB -lt 300 ]]; then
+    FASTQ_THREADS=1
+    log "Reducing threads to 1 due to limited space (${NVME_FREE_GB}GB available)"
+  elif [[ $NVME_FREE_GB -lt 500 ]]; then
+    FASTQ_THREADS=$((THREADS > 2 ? 2 : THREADS))
+    log "Reducing threads to $FASTQ_THREADS due to moderate space (${NVME_FREE_GB}GB available)"
+  fi
+  
+  if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+    log "Successfully extracted FASTQ using fasterq-dump"
     
-    # Fallback: Try sam-dump with direct FASTQ output
-    if sam-dump --fastq "$SRR" > "$FASTQ_DIR/${SRR}.fastq" 2>>"$LOG" && [[ -s "$FASTQ_DIR/${SRR}.fastq" ]]; then
-      log "Successfully extracted FASTQ using sam-dump, splitting paired reads..."
+    # Compress FASTQs immediately to save space (minimap2 can read .gz files)
+    if command -v pigz >/dev/null 2>&1; then
+      log "Compressing FASTQ files with pigz to save space..."
+      pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+    elif command -v gzip >/dev/null 2>&1; then
+      log "Compressing FASTQ files with gzip to save space..."
+      gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+    fi
+    
+  else
+    log "fasterq-dump failed, trying two-step approach with prefetch..."
+    
+    # Two-step approach: prefetch first, then fasterq-dump
+    if prefetch --verify no --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
+      log "Prefetch successful, now running fasterq-dump..."
       
-      # Split paired reads if needed
-      if grep -q "/1$\|/2$" "$FASTQ_DIR/${SRR}.fastq" 2>/dev/null; then
-        # Split into paired files
-        awk '/^@.*\/1$/ {p=1} /^@.*\/2$/ {p=2} /^@/ && !/\/[12]$/ {p=1} p==1 {print > "'$FASTQ_DIR'/'$SRR'_1.fastq"} p==2 {print > "'$FASTQ_DIR'/'$SRR'_2.fastq"}' "$FASTQ_DIR/${SRR}.fastq"
-        rm -f "$FASTQ_DIR/${SRR}.fastq"
-        log "Split paired FASTQ file into _1.fastq and _2.fastq"
+      if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+        log "Successfully extracted FASTQ using two-step approach"
+        
+        # Clean up SRA file immediately after successful extraction
+        rm -f "$SRA_CACHE_DIR"/"${SRR}"* 2>/dev/null || true
+        
+        # Compress FASTQs immediately to save space
+        if command -v pigz >/dev/null 2>&1; then
+          log "Compressing FASTQ files with pigz to save space..."
+          pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+        elif command -v gzip >/dev/null 2>&1; then
+          log "Compressing FASTQ files with gzip to save space..."
+          gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+        fi
+        
       else
-        # Single-end, just rename
-        mv "$FASTQ_DIR/${SRR}.fastq" "$FASTQ_DIR/${SRR}_1.fastq"
-        log "Single-end FASTQ extracted as ${SRR}_1.fastq"
+        log "ERROR: fasterq-dump failed even with two-step approach for $SRR"
+        exit 1
       fi
     else
-      log "ERROR: All FASTQ extraction methods failed for $SRR"
+      log "ERROR: Both prefetch and fasterq-dump failed for $SRR"
       exit 1
     fi
   fi
@@ -370,28 +407,52 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log "Cleaning up SRA cache ($(du -sh "$SRA_CACHE_DIR" 2>/dev/null | cut -f1 || echo "unknown"))"
   rm -rf "$SRA_CACHE_DIR"
 
-  R1="$FASTQ_DIR/${SRR}_1.fastq"; R2="$FASTQ_DIR/${SRR}_2.fastq"
-  if [[ -f "$R1" && -f "$R2" ]]; then PAIRED=1; else PAIRED=0; R1="$FASTQ_DIR/${SRR}.fastq"; fi
+  # Detect FASTQ files (compressed or uncompressed)
+  R1=""; R2=""; PAIRED=0
+  
+  if [[ -f "$FASTQ_DIR/${SRR}_1.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}_1.fastq.gz"
+    R2="$FASTQ_DIR/${SRR}_2.fastq.gz"
+    PAIRED=1
+  elif [[ -f "$FASTQ_DIR/${SRR}_1.fastq" ]]; then
+    R1="$FASTQ_DIR/${SRR}_1.fastq"
+    R2="$FASTQ_DIR/${SRR}_2.fastq"
+    PAIRED=1
+  elif [[ -f "$FASTQ_DIR/${SRR}.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}.fastq.gz"
+    PAIRED=0
+  elif [[ -f "$FASTQ_DIR/${SRR}.fastq" ]]; then
+    R1="$FASTQ_DIR/${SRR}.fastq"
+    PAIRED=0
+  else
+    log "ERROR: No FASTQ files found for $SRR"
+    exit 1
+  fi
 
   log "Aligning to mt reference with minimap2 (streaming mode)"
   log_timing "Starting minimap2 alignment"
   
   # Storage optimization: Stream alignment directly without intermediate SAM
-  # Use process substitution to minimize temporary file usage
+  # minimap2 can read compressed FASTQ files directly
   if [[ $PAIRED -eq 1 ]]; then
     # For paired-end: stream both files through minimap2 and directly to samtools sort
+    log "Aligning paired-end reads: $(basename "$R1") and $(basename "$R2")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
       | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
     # For single-end: same streaming approach
+    log "Aligning single-end reads: $(basename "$R1")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
       | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
   
-  # Clean up FASTQ files immediately after alignment starts (they're already read into memory)
+  # Clean up FASTQ files immediately after alignment (free up NVMe space)
   FASTQ_SIZE=$(du -sh "$FASTQ_DIR" 2>/dev/null | cut -f1 || echo "unknown")
-  log "Cleaning up FASTQ files ($FASTQ_SIZE)"
+  log "Cleaning up FASTQ files ($FASTQ_SIZE) to free NVMe space"
   rm -rf "$FASTQ_DIR"
+  
+  # Clean up sort temp files
+  rm -f "$TMPDIR/sort_${SRR}".* 2>/dev/null || true
   
   samtools index "$BAM_SORT"
   

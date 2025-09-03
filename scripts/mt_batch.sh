@@ -121,7 +121,13 @@ run_one() {
   local DEPTH_TSV="$OUTDIR/${SRR}.depth.tsv"
   
   # Export environment variables for pipeline.sh
-  export PREFETCH_MAX_SIZE="20G"  # Allow large SRA files (must use "G" not "GB")
+  export PREFETCH_MAX_SIZE="100G"  # Allow large SRA files (must use "G" not "GB")
+  
+  # Ensure NVMe paths are set up for this job (critical for large files)
+  if [[ -n "$LOCAL_NVME" ]]; then
+    export TMPDIR="$job_tmpdir"
+    log "Using NVMe temporary directory: $TMPDIR"
+  fi
 
   echo "[$(date +'%F %T')] [$SRR] START (threads=$THREADS)"
 
@@ -246,6 +252,26 @@ else
 fi
 
 echo "Final configuration: $JOBS parallel jobs, $THREADS threads per job"
+
+# Check NVMe space before starting batch
+if [[ -n "$LOCAL_NVME" ]]; then
+  NVME_FREE_GB=$(df -BG "$LOCAL_NVME" | tail -1 | awk '{print int($4)}')
+  ESTIMATED_NEED_GB=$((JOBS * 100))  # Estimate 100GB per concurrent job
+  
+  echo "NVMe storage check:"
+  echo "  Available: ${NVME_FREE_GB}GB"
+  echo "  Estimated need: ${ESTIMATED_NEED_GB}GB (${JOBS} jobs × ~100GB each)"
+  
+  if [[ $NVME_FREE_GB -lt $ESTIMATED_NEED_GB ]]; then
+    echo "WARNING: Limited NVMe space! Consider:"
+    echo "  - Reducing --jobs to $((NVME_FREE_GB / 100))"
+    echo "  - Or freeing up space on /mnt/data"
+    echo "  - Current free space: ${NVME_FREE_GB}GB"
+  else
+    echo "✓ Sufficient NVMe space for batch processing"
+  fi
+  echo
+fi
 
 # Cleanup function for local NVMe
 cleanup_nvme() {
