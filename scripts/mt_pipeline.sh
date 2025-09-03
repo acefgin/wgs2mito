@@ -348,7 +348,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log "Extracting FASTQ using fasterq-dump (one-step approach)..."
   
   # Adjust threads based on available space
-  local FASTQ_THREADS="$THREADS"
+  FASTQ_THREADS="$THREADS"
   if [[ $NVME_FREE_GB -lt 300 ]]; then
     FASTQ_THREADS=1
     log "Reducing threads to 1 due to limited space (${NVME_FREE_GB}GB available)"
