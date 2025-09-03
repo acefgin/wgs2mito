@@ -20,10 +20,22 @@ JOBS=2     # Start conservative, can increase to 4 for I/O bound workloads
 RESUME=0
 DRYRUN=0
 
+# Create flags to track if user specified threads/jobs
+USER_SPECIFIED_THREADS=0
+USER_SPECIFIED_JOBS=0
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --threads) THREADS="${2:-8}"; shift 2;;
-    --jobs)    JOBS="${2:-2}"; shift 2;;
+    --threads) 
+      THREADS="${2:-8}"
+      USER_SPECIFIED_THREADS=1
+      shift 2
+      ;;
+    --jobs)    
+      JOBS="${2:-2}"
+      USER_SPECIFIED_JOBS=1
+      shift 2
+      ;;
     --resume)  RESUME=1; shift;;
     --dry-run) DRYRUN=1; shift;;
     *) echo "Unknown option: $1" >&2; exit 2;;
@@ -212,18 +224,19 @@ if [[ -n "$LOCAL_NVME" ]]; then
   fi
 fi
 
+# We already tracked if user specified threads/jobs during argument parsing
+
 # Workload-based scaling - only apply if user didn't specify threads/jobs
-# Check if threads/jobs were manually specified
-if [[ "$@" != *"--threads"* && "$@" != *"--jobs"* ]]; then
+if [[ $USER_SPECIFIED_THREADS -eq 0 && $USER_SPECIFIED_JOBS -eq 0 ]]; then
   if [[ $TOTAL_SRRS -lt 10 ]]; then
     # For small batches, use more threads per job
     THREADS=6; JOBS=1
-    echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads"
+    echo "Small batch detected ($TOTAL_SRRS samples): Using 1 job with 6 threads (auto-configured)"
   elif [[ $TOTAL_SRRS -gt 50 ]]; then
     # For large batches, optimize for throughput but respect storage limits
     THREADS=2
     [[ $JOBS -gt 4 ]] && JOBS=4  # Cap at 4 for large batches
-    echo "Large batch detected ($TOTAL_SRRS samples): Using $JOBS jobs with $THREADS threads each"
+    echo "Large batch detected ($TOTAL_SRRS samples): Using $JOBS jobs with $THREADS threads each (auto-configured)"
   fi
 else
   echo "Using user-specified settings: $JOBS jobs with $THREADS threads each"
