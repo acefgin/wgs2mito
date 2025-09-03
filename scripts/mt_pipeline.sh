@@ -295,7 +295,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   mkdir -p "$SRA_CACHE_DIR" "$FASTQ_DIR"
   
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
-  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"20G"}  # Increased from 20G to handle large files
+  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:"20G"}  # Increased from 20G to handle large files
   
   log_timing "Starting prefetch download"
   prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
