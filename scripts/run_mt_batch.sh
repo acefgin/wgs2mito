@@ -18,6 +18,19 @@ log_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
+# Debug function for troubleshooting
+debug_micromamba() {
+    log_info "Debugging micromamba setup..."
+    echo "  micromamba version: $(micromamba --version 2>/dev/null || echo 'ERROR')"
+    echo "  micromamba location: $(which micromamba 2>/dev/null || echo 'NOT FOUND')"
+    echo "  MAMBA_ROOT_PREFIX: ${MAMBA_ROOT_PREFIX:-'NOT SET'}"
+    echo "  Available environments:"
+    micromamba env list 2>/dev/null || echo "    ERROR: Cannot list environments"
+    echo "  Home directory: $HOME"
+    echo "  Current user: $(whoami)"
+    echo "  Disk space in home: $(df -h "$HOME" 2>/dev/null | tail -1 || echo 'ERROR')"
+}
+
 # Check for essential system requirements
 check_system_requirements() {
     log_info "Checking system requirements..."
@@ -89,9 +102,11 @@ install_micromamba() {
 # Function to create mito_pipeline environment
 create_mito_environment() {
     log_info "Creating mito_pipeline environment with essential tools..."
-    log_info "This may take a few minutes..."
+    log_info "This may take a few minutes to download and install packages..."
     
     # Create environment with all required packages
+    log_info "Running: micromamba create -n mito_pipeline -c conda-forge -c bioconda -y sra-tools minimap2 samtools bcftools pigz curl wget gzip"
+    
     if micromamba create -n mito_pipeline -c conda-forge -c bioconda -y \
         sra-tools \
         minimap2 \
@@ -100,11 +115,24 @@ create_mito_environment() {
         pigz \
         curl \
         wget \
-        gzip; then
+        gzip 2>&1; then
         log_success "mito_pipeline environment created successfully"
+        
+        # Verify the environment was actually created
+        if micromamba env list 2>/dev/null | grep -q "mito_pipeline"; then
+            log_success "Environment verification passed"
+        else
+            log_error "Environment created but not found in environment list"
+            exit 1
+        fi
     else
         log_error "Failed to create mito_pipeline environment"
-        log_info "You may need to run this manually:"
+        log_info "This could be due to:"
+        log_info "  1. Network connectivity issues"
+        log_info "  2. Insufficient disk space"
+        log_info "  3. Permission issues"
+        log_info ""
+        log_info "You can try manually:"
         log_info "  micromamba create -n mito_pipeline -c conda-forge -c bioconda sra-tools minimap2 samtools bcftools pigz"
         exit 1
     fi
@@ -128,15 +156,37 @@ fi
 eval "$(micromamba shell hook --shell bash)"
 
 # Check if mito_pipeline environment exists, create if not
-if ! micromamba env list | grep -q "mito_pipeline"; then
+if ! micromamba env list 2>/dev/null | grep -q "mito_pipeline"; then
     log_warn "mito_pipeline environment not found, creating automatically..."
     create_mito_environment
+else
+    log_info "Found existing mito_pipeline environment"
 fi
 
 log_info "Activating mito_pipeline environment..."
 
-# Activate the environment
-micromamba activate mito_pipeline
+# Activate the environment with error handling
+if ! micromamba activate mito_pipeline 2>/dev/null; then
+    log_error "Failed to activate mito_pipeline environment"
+    debug_micromamba
+    log_info "Attempting to recreate the environment..."
+    
+    # Remove potentially corrupted environment
+    micromamba env remove -n mito_pipeline -y 2>/dev/null || true
+    
+    # Recreate environment
+    create_mito_environment
+    
+    # Try activation again
+    if ! micromamba activate mito_pipeline; then
+        log_error "Still cannot activate environment after recreation"
+        debug_micromamba
+        log_error "Please check micromamba installation and try manually:"
+        log_info "  micromamba create -n mito_pipeline -c conda-forge -c bioconda sra-tools minimap2 samtools bcftools pigz"
+        log_info "  micromamba activate mito_pipeline"
+        exit 1
+    fi
+fi
 
 # Verify tools are available
 log_info "Verifying required tools..."
