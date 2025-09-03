@@ -119,6 +119,9 @@ run_one() {
   local LOG="$OUTDIR/logs/${SRR}.log"
   local BAM="$OUTDIR/bam/${SRR}.mt.sorted.bam"
   local DEPTH_TSV="$OUTDIR/${SRR}.depth.tsv"
+  
+  # Export environment variables for pipeline.sh
+  export PREFETCH_MAX_SIZE="100G"  # Allow large SRA files
 
   echo "[$(date +'%F %T')] [$SRR] START (threads=$THREADS)"
 
@@ -253,7 +256,9 @@ cleanup_nvme() {
 }
 trap cleanup_nvme EXIT
 
-echo "Starting batch: LIST=$LIST  REF=$REF  OUTDIR=$OUTDIR  THREADS=$THREADS  JOBS=$JOBS  RESUME=$RESUME  DRYRUN=$DRYRUN"
+# Handle reference path with spaces by quoting it
+REF_QUOTED="$REF"
+echo "Starting batch: LIST=$LIST  REF=\"$REF_QUOTED\"  OUTDIR=$OUTDIR  THREADS=$THREADS  JOBS=$JOBS  RESUME=$RESUME  DRYRUN=$DRYRUN"
 echo "Total samples to process: $TOTAL_SRRS"
 
 # ----- simple semaphore for parallelism -----
