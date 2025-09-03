@@ -23,12 +23,23 @@ debug_micromamba() {
     log_info "Debugging micromamba setup..."
     echo "  micromamba version: $(micromamba --version 2>/dev/null || echo 'ERROR')"
     echo "  micromamba location: $(which micromamba 2>/dev/null || echo 'NOT FOUND')"
-    echo "  MAMBA_ROOT_PREFIX: ${MAMBA_ROOT_PREFIX:-'NOT SET'}"
+    
+    # Handle MAMBA_ROOT_PREFIX safely
+    if [[ -n "${MAMBA_ROOT_PREFIX:-}" ]]; then
+        echo "  MAMBA_ROOT_PREFIX: $MAMBA_ROOT_PREFIX"
+    else
+        echo "  MAMBA_ROOT_PREFIX: NOT SET"
+    fi
+    
     echo "  Available environments:"
     micromamba env list 2>/dev/null || echo "    ERROR: Cannot list environments"
     echo "  Home directory: $HOME"
     echo "  Current user: $(whoami)"
     echo "  Disk space in home: $(df -h "$HOME" 2>/dev/null | tail -1 || echo 'ERROR')"
+    
+    # Show environment variables that might be relevant
+    echo "  PATH: $PATH"
+    echo "  Shell: $0"
 }
 
 # Check for essential system requirements
@@ -153,7 +164,17 @@ if ! command -v micromamba >/dev/null 2>&1; then
 fi
 
 # Initialize micromamba for this shell
-eval "$(micromamba shell hook --shell bash)"
+log_info "Initializing micromamba shell hook..."
+HOOK_OUTPUT=$(micromamba shell hook --shell bash 2>&1)
+if [[ $? -eq 0 ]]; then
+    eval "$HOOK_OUTPUT"
+    log_success "Micromamba shell hook initialized"
+else
+    log_error "Failed to initialize micromamba shell hook"
+    echo "Hook output: $HOOK_OUTPUT"
+    debug_micromamba
+    exit 1
+fi
 
 # Check if mito_pipeline environment exists, create if not
 if ! micromamba env list 2>/dev/null | grep -q "mito_pipeline"; then
