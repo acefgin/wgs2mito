@@ -325,17 +325,43 @@ if [[ ! -f "$BAM_SORT" ]]; then
   # Set temporary disk limit for fasterq-dump (in GB)
   export VDB_MBYTES_TO_CACHE=$((FASTERQ_DISK_LIMIT * 1024))
   
-  # Run fasterq-dump with disk limit settings
-  log "Running fasterq-dump with ${FASTERQ_DISK_LIMIT}GB disk limit"
+  # For very large files, use streaming approach to avoid disk limits
+  log "Attempting FASTQ extraction for large SRA file"
   
-  # Try with disk limit first
-  if ! fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
-    --disk-limit ${FASTERQ_DISK_LIMIT}G "$SRR" 2>&1 | tee -a "$LOG"; then
+  # Clear any existing VDB configuration that might interfere
+  unset VDB_CONFIG
+  export NCBI_VDB_QUALITY=R  # Use raw quality scores to save space
+  
+  # Try streaming approach first (no intermediate files)
+  log "Trying streaming sam-dump to FASTQ approach..."
+  if sam-dump --fastq --split-files "$SRR" > "$FASTQ_DIR/${SRR}.fastq" 2>>"$LOG"; then
+    log "Successfully extracted FASTQ using sam-dump streaming"
     
-    log "fasterq-dump with disk limit failed, trying without disk limit..."
-    # If that fails, try without disk limit (let it use all available space)
-    fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
-      "$SRR" 2>&1 | tee -a "$LOG"
+    # Check if we got paired-end data and split it
+    if [[ -s "$FASTQ_DIR/${SRR}.fastq" ]]; then
+      # Use awk to split paired FASTQ into separate files
+      awk 'NR%8<=4{print > "'$FASTQ_DIR'/'$SRR'_1.fastq"} NR%8>4{print > "'$FASTQ_DIR'/'$SRR'_2.fastq"}' "$FASTQ_DIR/${SRR}.fastq"
+      rm -f "$FASTQ_DIR/${SRR}.fastq"  # Remove original combined file
+    fi
+    
+  else
+    log "sam-dump streaming failed, trying fasterq-dump with progressive limits..."
+    
+    # Try fasterq-dump with progressively smaller limits
+    for limit in 50 30 20 10; do
+      log "Trying fasterq-dump with ${limit}GB disk limit..."
+      if fasterq-dump --threads "$THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" \
+        --disk-limit ${limit}G --skip-technical --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+        log "Successfully extracted FASTQ with ${limit}GB limit"
+        break
+      fi
+      
+      # If this was the last attempt, fail
+      if [[ $limit -eq 10 ]]; then
+        log "ERROR: All FASTQ extraction methods failed for $SRR"
+        exit 1
+      fi
+    done
   fi
     
   log_timing "Completed FASTQ conversion"
