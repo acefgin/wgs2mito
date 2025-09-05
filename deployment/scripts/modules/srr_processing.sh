@@ -933,10 +933,8 @@ process_one_srr() {
     fi
   fi
 
-  # Compress leftover fastqs to save space (optional, in background)
-  [[ -f "$JOBDIR/R1.fq" ]] && gzip -f "$JOBDIR/R1.fq" &
-  [[ -f "$JOBDIR/R2.fq" ]] && gzip -f "$JOBDIR/R2.fq" &
-  wait 2>/dev/null || true
+  # Skip FASTQ compression to reduce CPU load and processing time
+  # Note: FASTQ files will be cleaned up during normal job cleanup
 
   echo "[${SRR}] DEBUG: Step 6 - Finalizing at $(date)"
   echo "[${SRR}] DEBUG: Final job directory contents:"

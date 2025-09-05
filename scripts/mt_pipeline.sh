@@ -359,22 +359,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   
   if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
     log "Successfully extracted FASTQ using fasterq-dump"
-    
-    # Compress FASTQs immediately to save space (minimap2 can read .gz files)
-    if command -v pigz >/dev/null 2>&1; then
-      log "Compressing FASTQ files with pigz to save space..."
-      if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-        log "Successfully compressed FASTQ files, original .fastq files removed"
-      fi
-    elif command -v gzip >/dev/null 2>&1; then
-      log "Compressing FASTQ files with gzip to save space..."
-      if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-        log "Successfully compressed FASTQ files, original .fastq files removed"
-      fi
-    fi
-    
-    # Ensure any remaining uncompressed FASTQ files are cleaned up
-    rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+    log "Skipping compression to reduce CPU load and processing time"
     
   else
     log "fasterq-dump failed, trying two-step approach with prefetch..."
@@ -388,22 +373,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
         
         # Clean up SRA file immediately after successful extraction
         rm -f "$SRA_CACHE_DIR"/"${SRR}"* 2>/dev/null || true
-        
-        # Compress FASTQs immediately to save space
-        if command -v pigz >/dev/null 2>&1; then
-          log "Compressing FASTQ files with pigz to save space..."
-          if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-            log "Successfully compressed FASTQ files, original .fastq files removed"
-          fi
-        elif command -v gzip >/dev/null 2>&1; then
-          log "Compressing FASTQ files with gzip to save space..."
-          if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-            log "Successfully compressed FASTQ files, original .fastq files removed"
-          fi
-        fi
-        
-        # Ensure any remaining uncompressed FASTQ files are cleaned up
-        rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+        log "Skipping compression to reduce CPU load and processing time"
         
       else
         log "ERROR: fasterq-dump failed even with two-step approach for $SRR"
@@ -421,22 +391,22 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log "Cleaning up SRA cache ($(du -sh "$SRA_CACHE_DIR" 2>/dev/null | cut -f1 || echo "unknown"))"
   rm -rf "$SRA_CACHE_DIR"
 
-  # Detect FASTQ files (compressed or uncompressed)
+  # Detect FASTQ files (prioritize uncompressed files)
   R1=""; R2=""; PAIRED=0
   
-  if [[ -f "$FASTQ_DIR/${SRR}_1.fastq.gz" ]]; then
-    R1="$FASTQ_DIR/${SRR}_1.fastq.gz"
-    R2="$FASTQ_DIR/${SRR}_2.fastq.gz"
-    PAIRED=1
-  elif [[ -f "$FASTQ_DIR/${SRR}_1.fastq" ]]; then
+  if [[ -f "$FASTQ_DIR/${SRR}_1.fastq" ]]; then
     R1="$FASTQ_DIR/${SRR}_1.fastq"
     R2="$FASTQ_DIR/${SRR}_2.fastq"
     PAIRED=1
-  elif [[ -f "$FASTQ_DIR/${SRR}.fastq.gz" ]]; then
-    R1="$FASTQ_DIR/${SRR}.fastq.gz"
-    PAIRED=0
+  elif [[ -f "$FASTQ_DIR/${SRR}_1.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}_1.fastq.gz"
+    R2="$FASTQ_DIR/${SRR}_2.fastq.gz"
+    PAIRED=1
   elif [[ -f "$FASTQ_DIR/${SRR}.fastq" ]]; then
     R1="$FASTQ_DIR/${SRR}.fastq"
+    PAIRED=0
+  elif [[ -f "$FASTQ_DIR/${SRR}.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}.fastq.gz"
     PAIRED=0
   else
     log "ERROR: No FASTQ files found for $SRR"
@@ -447,17 +417,17 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log_timing "Starting minimap2 alignment"
   
   # Storage optimization: Stream alignment directly without intermediate SAM
-  # minimap2 can read compressed FASTQ files directly
+  # minimap2 can read both compressed and uncompressed FASTQ files directly
   if [[ $PAIRED -eq 1 ]]; then
     # For paired-end: stream both files through minimap2 and directly to samtools sort
     log "Aligning paired-end reads: $(basename "$R1") and $(basename "$R2")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
-      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 2G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
     # For single-end: same streaming approach
     log "Aligning single-end reads: $(basename "$R1")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
-      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 2G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
   
   # Clean up FASTQ files immediately after alignment (free up NVMe space)
