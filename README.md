@@ -74,6 +74,23 @@ cd rodent_mt_seq
 ./scripts/seqGet.sh data/test_accession_lst.txt
 ```
 
+### Option 4: Direct Pipeline Usage (mt_pipeline.sh & mt_batch.sh)
+For direct control over the mitochondrial extraction pipeline:
+
+```bash
+# 1. Single sample processing
+./scripts/mt_pipeline.sh SRR123456 "./reference/NC_010339.1 M.m.musculus.fasta" /output/dir/ 4
+
+# 2. Batch processing (foreground)
+./scripts/mt_batch.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 2
+
+# 3. Background batch processing (recommended for large datasets)
+./scripts/run_background.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 2
+
+# Monitor background job progress:
+tail -f mt_batch_*.log
+```
+
 ## 📁 What's Inside
 
 ```
@@ -320,6 +337,72 @@ PARALLEL_JOBS=1 THREADS_PER_JOB=1 STREAMING_FIRST=0 ./scripts/seqGet_aws.sh your
 - **musculus** - Lab mice (*Mus musculus musculus*)
 - **castaneus** - Southeast Asian mice (*M. m. castaneus*)
 - **domesticus** - Western European mice (*M. m. domesticus*)
+
+## 🔧 Direct Pipeline Usage
+
+The repository includes optimized scripts for direct mitochondrial DNA extraction:
+
+### **mt_pipeline.sh** - Single Sample Processing
+Processes individual SRR accessions with intelligent extraction strategies:
+
+```bash
+# Basic usage
+./scripts/mt_pipeline.sh SRR123456 "./reference/NC_010339.1 M.m.musculus.fasta" /output/dir/ 4
+
+# With custom thread count
+./scripts/mt_pipeline.sh DRR271608 "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/results/ 8
+```
+
+**Features:**
+- **Intelligent extraction**: Tries sam-dump → S3 streaming → FASTQ fallback
+- **NVMe optimization**: Uses local high-speed storage for temporary files
+- **Automatic cleanup**: Removes temporary files to minimize storage usage
+- **Comprehensive output**: BAM, VCF, consensus FASTA, and QC metrics
+
+### **mt_batch.sh** - Batch Processing
+Efficiently processes multiple samples with parallel execution:
+
+```bash
+# Foreground processing
+./scripts/mt_batch.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 2
+
+# Custom configuration
+./scripts/mt_batch.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 2 --jobs 4 --resume
+```
+
+**Parameters:**
+- `--threads N`: Threads per job (default: 4)
+- `--jobs P`: Parallel jobs (default: 2)
+- `--resume`: Skip completed samples
+- `--dry-run`: Show commands without execution
+
+### **run_background.sh** - Background Execution
+Runs batch processing in the background with automatic logging:
+
+```bash
+# Background processing (recommended for large datasets)
+./scripts/run_background.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 2
+
+# Monitor progress
+tail -f mt_batch_*.log
+
+# Check if still running
+ps aux | grep mt_batch
+```
+
+**Benefits:**
+- **Detached execution**: Continue processing after terminal disconnect
+- **Automatic logging**: Timestamped log files for monitoring
+- **Process management**: Easy to monitor, stop, or restart jobs
+- **AWS optimized**: Perfect for cloud instances and long-running jobs
+
+### **AWS m7gd.2xlarge Optimizations**
+The scripts are optimized for AWS instances with NVMe storage:
+
+- **NVMe detection**: Automatically uses `/mnt/data` for high-speed temporary storage
+- **Memory management**: Optimizes jobs/threads for 32GB RAM
+- **Storage monitoring**: Warns about disk space and provides recommendations
+- **Filesystem hints**: Suggests XFS over ext4 for better genomics performance
 
 ## 📊 Enhanced Output Files
 

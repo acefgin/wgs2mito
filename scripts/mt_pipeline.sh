@@ -162,7 +162,7 @@ check_data_access_page() {
 detect_mito_region() {
   local testnames=("chrM" "MT" "M" "chrMT" "NC_010339.1" "NC_005089.1" "J01415.2" "mitochondrion_genome" "mitochondrion")
   for name in "${testnames[@]}"; do
-    if timeout 15s bash -c "sam-dump --aligned-region ${name}:1-100 ${SRR} 2>/dev/null | head -c1 >/dev/null"; then
+    if timeout 15s bash -c "sam-dump --aligned-region \"${name}:1-100\" \"${SRR}\" 2>/dev/null | head -c1 >/dev/null"; then
       echo "$name"; return 0
     fi
   done
@@ -348,7 +348,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log "Extracting FASTQ using fasterq-dump (one-step approach)..."
   
   # Adjust threads based on available space
-  local FASTQ_THREADS="$THREADS"
+  FASTQ_THREADS="$THREADS"
   if [[ $NVME_FREE_GB -lt 300 ]]; then
     FASTQ_THREADS=1
     log "Reducing threads to 1 due to limited space (${NVME_FREE_GB}GB available)"
@@ -363,11 +363,18 @@ if [[ ! -f "$BAM_SORT" ]]; then
     # Compress FASTQs immediately to save space (minimap2 can read .gz files)
     if command -v pigz >/dev/null 2>&1; then
       log "Compressing FASTQ files with pigz to save space..."
-      pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+      if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
+        log "Successfully compressed FASTQ files, original .fastq files removed"
+      fi
     elif command -v gzip >/dev/null 2>&1; then
       log "Compressing FASTQ files with gzip to save space..."
-      gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+      if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
+        log "Successfully compressed FASTQ files, original .fastq files removed"
+      fi
     fi
+    
+    # Ensure any remaining uncompressed FASTQ files are cleaned up
+    rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
     
   else
     log "fasterq-dump failed, trying two-step approach with prefetch..."
@@ -385,11 +392,18 @@ if [[ ! -f "$BAM_SORT" ]]; then
         # Compress FASTQs immediately to save space
         if command -v pigz >/dev/null 2>&1; then
           log "Compressing FASTQ files with pigz to save space..."
-          pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+          if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
+            log "Successfully compressed FASTQ files, original .fastq files removed"
+          fi
         elif command -v gzip >/dev/null 2>&1; then
           log "Compressing FASTQ files with gzip to save space..."
-          gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
+          if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
+            log "Successfully compressed FASTQ files, original .fastq files removed"
+          fi
         fi
+        
+        # Ensure any remaining uncompressed FASTQ files are cleaned up
+        rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
         
       else
         log "ERROR: fasterq-dump failed even with two-step approach for $SRR"
@@ -438,12 +452,12 @@ if [[ ! -f "$BAM_SORT" ]]; then
     # For paired-end: stream both files through minimap2 and directly to samtools sort
     log "Aligning paired-end reads: $(basename "$R1") and $(basename "$R2")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
-      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
     # For single-end: same streaming approach
     log "Aligning single-end reads: $(basename "$R1")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
-      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
   
   # Clean up FASTQ files immediately after alignment (free up NVMe space)
@@ -492,10 +506,21 @@ TEMP_SIZE_BEFORE=$(du -sh "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
 find "$TMPDIR" -name "*${SRR}*" -type f -delete 2>/dev/null || true
 find "$TMPDIR" -name "fasterq.tmp*" -type f -delete 2>/dev/null || true
 
-# Clean up empty directories
+# Clean up SRR-specific directories
+find "$TMPDIR" -name "*${SRR}*" -type d -exec rm -rf {} + 2>/dev/null || true
+
+# Clean up empty directories recursively
 find "$TMPDIR" -type d -empty -delete 2>/dev/null || true
 
-TEMP_SIZE_AFTER=$(du -sh "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+# If TMPDIR was created specifically for this job (contains SRR in path), remove it entirely
+if [[ "$TMPDIR" == *"${SRR}"* && -d "$TMPDIR" ]]; then
+    log "Removing job-specific temporary directory: $TMPDIR"
+    rm -rf "$TMPDIR" 2>/dev/null || true
+    TEMP_SIZE_AFTER="0 (directory removed)"
+else
+    TEMP_SIZE_AFTER=$(du -sh "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+fi
+
 log "Temporary storage cleanup: $TEMP_SIZE_BEFORE -> $TEMP_SIZE_AFTER"
 
 # ---------- PIPELINE COMPLETION SUMMARY ------------------------------------

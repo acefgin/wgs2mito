@@ -14,7 +14,7 @@ sudo mount /dev/nvme1n1 /mnt/data
 sudo chown $USER:$USER /mnt/data
 
 # Make mount persistent (add to /etc/fstab)
-echo '/dev/nvme1n1 /mnt/data xfs defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
+echo '/dev/nvme2n1 /mnt/data xfs defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
 
 # Alternative: If you prefer ext4 (slightly lower performance but more familiar)
 # sudo mkfs.ext4 /dev/nvme1n1

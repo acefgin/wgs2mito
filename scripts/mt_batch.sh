@@ -96,7 +96,7 @@ command -v flock >/dev/null 2>&1 && have_flock=1
 append_summary() {
   # args: SRR Mode ExitStatus ElapsedSec BAM_Bytes Reads MeanDepth
   if [[ $have_flock -eq 1 ]]; then
-    flock "$LOCKFILE" bash -c "printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \"$@\" >> '$SUMMARY'"
+    flock "$LOCKFILE" bash -c "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"\$@\" >> \"$SUMMARY\""
   else
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@" >> "$SUMMARY"
   fi
@@ -170,8 +170,12 @@ run_one() {
   # Clean up job-specific temp directory and report storage usage
   if [[ -n "$LOCAL_NVME" && -d "$job_tmpdir" ]]; then
     local temp_size=$(du -sh "$job_tmpdir" 2>/dev/null | cut -f1 || echo "0")
-    echo "[$(date +'%F %T')] [$SRR] Cleaning up temp directory ($temp_size)"
+    echo "[$(date +'%F %T')] [$SRR] Cleaning up job-specific temp directory ($temp_size): $job_tmpdir"
     rm -rf "$job_tmpdir"
+    
+    # Also clean up any remaining files in the parent LOCAL_NVME directory for this SRR
+    find "$LOCAL_NVME" -name "*${SRR}*" -type f -delete 2>/dev/null || true
+    find "$LOCAL_NVME" -name "*${SRR}*" -type d -exec rm -rf {} + 2>/dev/null || true
   fi
   end_ts=$(date +%s)
   elapsed=$(( end_ts - start_ts ))
@@ -270,8 +274,22 @@ fi
 # Cleanup function for local NVMe
 cleanup_nvme() {
   if [[ -n "$LOCAL_NVME" && -d "$LOCAL_NVME" ]]; then
-    echo "Cleaning up local NVMe temporary directory: $LOCAL_NVME"
-    rm -rf "$LOCAL_NVME"
+    local nvme_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "unknown")
+    echo "Cleaning up local NVMe temporary directory ($nvme_size): $LOCAL_NVME"
+    
+    # First try to clean up any remaining job-specific directories
+    find "$LOCAL_NVME" -maxdepth 1 -type d -name "*_tmp" -exec rm -rf {} + 2>/dev/null || true
+    
+    # Then remove the entire LOCAL_NVME directory
+    rm -rf "$LOCAL_NVME" 2>/dev/null || true
+    
+    # Verify cleanup
+    if [[ -d "$LOCAL_NVME" ]]; then
+      echo "WARNING: Could not completely remove $LOCAL_NVME - some files may remain"
+      ls -la "$LOCAL_NVME" 2>/dev/null || true
+    else
+      echo "✓ Successfully cleaned up NVMe temporary directory"
+    fi
   fi
 }
 trap cleanup_nvme EXIT
@@ -301,5 +319,15 @@ done < <(parse_srrs)
 
 wait
 exec 9>&- 9<&-
+
+# Final cleanup report
+if [[ -n "$LOCAL_NVME" ]]; then
+  if [[ -d "$LOCAL_NVME" ]]; then
+    local remaining_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "0")
+    echo "Remaining temporary files: $remaining_size in $LOCAL_NVME"
+  else
+    echo "✓ All temporary directories cleaned up"
+  fi
+fi
 
 echo "All done. Summary at: $SUMMARY"
