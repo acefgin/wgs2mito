@@ -1,5 +1,17 @@
 #!/bin/bash
-# Background runner script for MT pipeline
+# Background runner script for MT pipeline with Google Drive upload
+
+# Get script directory for relative paths
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Source Google Drive upload functions
+if [[ -f "$SCRIPT_DIR/gdrive_upload.sh" ]]; then
+    source "$SCRIPT_DIR/gdrive_upload.sh"
+    echo "✓ Google Drive upload functions loaded"
+else
+    echo "WARNING: gdrive_upload.sh not found - Google Drive upload will be disabled"
+    GDRIVE_AVAILABLE=false
+fi
 
 # Get current timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
@@ -10,8 +22,203 @@ echo "Log file: $LOG_FILE"
 echo "Process will continue even if you close this terminal."
 echo ""
 
+# Extract output directory from arguments for later use
+OUTDIR=""
+for arg in "$@"; do
+    if [[ -d "$arg" ]] || [[ "$arg" =~ ^[^-] ]] && [[ "$OUTDIR" == "" ]]; then
+        # This is likely the output directory (third argument typically)
+        if [[ "$arg" != *.txt ]] && [[ "$arg" != *.fasta ]] && [[ "$arg" != *.fa ]]; then
+            OUTDIR="$arg"
+        fi
+    fi
+done
+
+# If we couldn't determine OUTDIR from args, try to parse them properly
+if [[ -z "$OUTDIR" ]] && [[ $# -ge 3 ]]; then
+    # Arguments are typically: srr_list.txt mt_ref.fasta outdir [options...]
+    OUTDIR="$3"
+fi
+
+echo "Detected output directory: $OUTDIR"
+
+# Create a wrapper script that will handle the upload after completion
+WRAPPER_SCRIPT="/tmp/mt_pipeline_wrapper_${TIMESTAMP}.sh"
+cat > "$WRAPPER_SCRIPT" << 'EOF'
+#!/bin/bash
+
+# Store the arguments and script directory
+SCRIPT_DIR="$1"
+shift
+OUTDIR_ARG="$1"
+shift
+GDRIVE_AVAILABLE="$1"
+shift
+
+# Run the main pipeline
+echo "=========================================="
+echo "STARTING MITOCHONDRIAL PIPELINE"
+echo "=========================================="
+"$SCRIPT_DIR/run_mt_batch.sh" "$@"
+PIPELINE_EXIT_CODE=$?
+
+echo ""
+echo "=========================================="
+echo "PIPELINE COMPLETED (Exit Code: $PIPELINE_EXIT_CODE)"
+echo "=========================================="
+
+# If pipeline succeeded and Google Drive is available, upload results
+if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
+    echo ""
+    echo "=========================================="
+    echo "STARTING GOOGLE DRIVE UPLOAD"
+    echo "=========================================="
+    
+    # Source the gdrive functions again in this subprocess
+    if [[ -f "$SCRIPT_DIR/gdrive_upload.sh" ]]; then
+        source "$SCRIPT_DIR/gdrive_upload.sh"
+        
+        # Set up required variables for Google Drive upload
+        export ENABLE_GOOGLE_DRIVE="true"
+        export AUTO_UPLOAD_GDRIVE="true"  # Auto-upload without prompting
+        export GDRIVE_SCRIPT_PATH="$SCRIPT_DIR/../deployment/scripts/upload_to_gdrive.sh"
+        export GDRIVE_PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
+        export GDRIVE_SHARED_DRIVE="true"
+        
+        # Create upload directory structure
+        UPLOAD_DIR="/tmp/mt_pipeline_upload_$(date +%Y%m%d_%H%M%S)"
+        mkdir -p "$UPLOAD_DIR"
+        
+        echo "Preparing files for upload..."
+        echo "Source directory: $OUTDIR_ARG"
+        echo "Upload staging directory: $UPLOAD_DIR"
+        
+        # Copy consensus folder if it exists
+        if [[ -d "$OUTDIR_ARG/consensus" ]] && [[ -n "$(ls -A "$OUTDIR_ARG/consensus" 2>/dev/null)" ]]; then
+            echo "✓ Copying consensus folder..."
+            cp -r "$OUTDIR_ARG/consensus" "$UPLOAD_DIR/"
+            CONSENSUS_COUNT=$(find "$UPLOAD_DIR/consensus" -name "*.fasta" -o -name "*.fa" | wc -l)
+            echo "  Found $CONSENSUS_COUNT consensus files"
+        else
+            echo "⚠ No consensus folder found or empty"
+        fi
+        
+        # Copy logs folder if it exists  
+        if [[ -d "$OUTDIR_ARG/logs" ]] && [[ -n "$(ls -A "$OUTDIR_ARG/logs" 2>/dev/null)" ]]; then
+            echo "✓ Copying logs folder..."
+            cp -r "$OUTDIR_ARG/logs" "$UPLOAD_DIR/"
+            LOG_COUNT=$(find "$UPLOAD_DIR/logs" -type f | wc -l)
+            echo "  Found $LOG_COUNT log files"
+        else
+            echo "⚠ No logs folder found or empty"
+        fi
+        
+        # Copy run_summary.tsv if it exists
+        if [[ -f "$OUTDIR_ARG/run_summary.tsv" ]]; then
+            echo "✓ Copying run_summary.tsv..."
+            cp "$OUTDIR_ARG/run_summary.tsv" "$UPLOAD_DIR/"
+            SUMMARY_LINES=$(wc -l < "$OUTDIR_ARG/run_summary.tsv")
+            echo "  Summary contains $SUMMARY_LINES lines"
+        else
+            echo "⚠ No run_summary.tsv found"
+        fi
+        
+        # Copy depth TSV files if they exist
+        DEPTH_FILES=($(find "$OUTDIR_ARG" -maxdepth 1 -name "*.depth.tsv" -type f 2>/dev/null))
+        if [[ ${#DEPTH_FILES[@]} -gt 0 ]]; then
+            echo "✓ Copying ${#DEPTH_FILES[@]} depth analysis files..."
+            for depth_file in "${DEPTH_FILES[@]}"; do
+                cp "$depth_file" "$UPLOAD_DIR/"
+            done
+            echo "  Copied depth files: ${DEPTH_FILES[*]##*/}"
+        else
+            echo "⚠ No depth.tsv files found"
+        fi
+        
+        # Copy VCF files (compressed) if they exist - these contain variant information
+        VCF_FILES=($(find "$OUTDIR_ARG/vcf" -name "*.vcf.gz" -type f 2>/dev/null))
+        if [[ ${#VCF_FILES[@]} -gt 0 ]]; then
+            echo "✓ Copying ${#VCF_FILES[@]} VCF variant files..."
+            mkdir -p "$UPLOAD_DIR/vcf"
+            for vcf_file in "${VCF_FILES[@]}"; do
+                cp "$vcf_file" "$UPLOAD_DIR/vcf/"
+                # Also copy index files if they exist
+                if [[ -f "${vcf_file}.tbi" ]]; then
+                    cp "${vcf_file}.tbi" "$UPLOAD_DIR/vcf/"
+                fi
+            done
+            echo "  Copied VCF files: ${VCF_FILES[*]##*/}"
+        else
+            echo "⚠ No VCF files found"
+        fi
+        
+        # Check if we have anything to upload
+        UPLOAD_COUNT=$(find "$UPLOAD_DIR" -type f | wc -l)
+        if [[ $UPLOAD_COUNT -gt 0 ]]; then
+            echo ""
+            echo "Uploading $UPLOAD_COUNT files to Google Drive..."
+            
+            # Use the upload function (modified to work with our structure)
+            if [[ -x "$GDRIVE_SCRIPT_PATH" ]]; then
+                echo "Executing: $GDRIVE_SCRIPT_PATH $UPLOAD_DIR --parent $GDRIVE_PARENT_FOLDER --shared-drive"
+                "$GDRIVE_SCRIPT_PATH" "$UPLOAD_DIR" --parent "$GDRIVE_PARENT_FOLDER" --shared-drive
+                UPLOAD_EXIT_CODE=$?
+                
+                if [[ $UPLOAD_EXIT_CODE -eq 0 ]]; then
+                    echo "✓ Google Drive upload completed successfully!"
+                else
+                    echo "✗ Google Drive upload failed (exit code: $UPLOAD_EXIT_CODE)"
+                fi
+            else
+                echo "✗ Google Drive upload script not found or not executable: $GDRIVE_SCRIPT_PATH"
+                UPLOAD_EXIT_CODE=1
+            fi
+        else
+            echo "⚠ No files found to upload"
+            UPLOAD_EXIT_CODE=0
+        fi
+        
+        # Cleanup staging directory
+        echo "Cleaning up staging directory..."
+        rm -rf "$UPLOAD_DIR"
+        
+    else
+        echo "✗ Could not source gdrive_upload.sh functions"
+        UPLOAD_EXIT_CODE=1
+    fi
+    
+    echo "=========================================="
+    echo "GOOGLE DRIVE UPLOAD COMPLETED"
+    echo "=========================================="
+    
+else
+    if [[ $PIPELINE_EXIT_CODE -ne 0 ]]; then
+        echo "⚠ Skipping Google Drive upload due to pipeline failure"
+    elif [[ "$GDRIVE_AVAILABLE" == "false" ]]; then
+        echo "⚠ Skipping Google Drive upload (not available)"
+    fi
+    UPLOAD_EXIT_CODE=0
+fi
+
+echo ""
+echo "=========================================="
+echo "FINAL SUMMARY"
+echo "=========================================="
+echo "Pipeline Exit Code: $PIPELINE_EXIT_CODE"
+if [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
+    echo "Upload Exit Code: $UPLOAD_EXIT_CODE"
+fi
+echo "Results Location: $OUTDIR_ARG"
+echo "=========================================="
+
+# Exit with pipeline code (upload failure shouldn't fail the whole job)
+exit $PIPELINE_EXIT_CODE
+EOF
+
+chmod +x "$WRAPPER_SCRIPT"
+
 # Run with nohup and comprehensive logging
-nohup ./scripts/run_mt_batch.sh "$@" > "$LOG_FILE" 2>&1 &
+echo "Running pipeline with Google Drive upload integration..."
+nohup bash "$WRAPPER_SCRIPT" "$SCRIPT_DIR" "$OUTDIR" "${GDRIVE_AVAILABLE:-true}" "$@" > "$LOG_FILE" 2>&1 &
 
 # Get the process ID
 PID=$!
@@ -20,4 +227,5 @@ echo "Monitor progress with: tail -f $LOG_FILE"
 echo "Check if running with: ps -p $PID"
 echo "Kill if needed with: kill $PID"
 echo ""
+echo "Pipeline will automatically upload results to Google Drive upon completion"
 echo "Job submitted successfully!"

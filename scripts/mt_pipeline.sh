@@ -452,12 +452,12 @@ if [[ ! -f "$BAM_SORT" ]]; then
     # For paired-end: stream both files through minimap2 and directly to samtools sort
     log "Aligning paired-end reads: $(basename "$R1") and $(basename "$R2")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
-      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
     # For single-end: same streaming approach
     log "Aligning single-end reads: $(basename "$R1")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
-      | samtools sort -@ "$THREADS" -m 1G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
   
   # Clean up FASTQ files immediately after alignment (free up NVMe space)

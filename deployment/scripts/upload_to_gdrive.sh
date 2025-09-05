@@ -494,18 +494,31 @@ upload_fasta_files() {
         exit 1
     fi
     
-    local fasta_files=($(find "$source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null))
-    if [[ ${#fasta_files[@]} -eq 0 ]]; then
-        echo -e "${RED}${ERROR_SYMBOL}${NC} No FASTA files (*_mito_sequences.fasta) found in $source_dir"
+    # Find all uploadable files (FASTA, logs, TSV, etc.)
+    local all_files=()
+    local fasta_files=($(find "$source_dir" -name "*.fasta" -o -name "*.fa" -type f 2>/dev/null))
+    local log_files=($(find "$source_dir" -name "*.log" -o -name "*.txt" -type f 2>/dev/null))
+    local data_files=($(find "$source_dir" -name "*.tsv" -o -name "*.csv" -type f 2>/dev/null))
+    local other_files=($(find "$source_dir" -name "*.bam" -o -name "*.vcf" -o -name "*.vcf.gz" -o -name "*.bcf" -o -name "*.bai" -o -name "*.tbi" -o -name "*.csi" -type f 2>/dev/null))
+    
+    # Combine all file arrays
+    all_files=("${fasta_files[@]}" "${log_files[@]}" "${data_files[@]}" "${other_files[@]}")
+    
+    if [[ ${#all_files[@]} -eq 0 ]]; then
+        echo -e "${RED}${ERROR_SYMBOL}${NC} No uploadable files found in $source_dir"
         exit 1
     fi
     
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#fasta_files[@]}${NC} FASTA files to upload"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#all_files[@]}${NC} files to upload"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - FASTA files: ${#fasta_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Log/Text files: ${#log_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Data files (TSV/CSV): ${#data_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Other files (BAM/VCF): ${#other_files[@]}"
     
     # Debug: list all files found
     debug_log "Files found:"
-    for debug_i in "${!fasta_files[@]}"; do
-        debug_log "  [$debug_i] ${fasta_files[$debug_i]}"
+    for debug_i in "${!all_files[@]}"; do
+        debug_log "  [$debug_i] ${all_files[$debug_i]}"
     done
     
     # Test connection
@@ -546,18 +559,48 @@ Rodent Mitochondrial Sequences Upload
 ====================================
 Upload Date: $(date)
 Source Directory: $(realpath "$source_dir")
-Total Files: ${#fasta_files[@]}
+Total Files: ${#all_files[@]}
 Target Folder ID: ${upload_folder_id:-"Root Drive"}
 Shared Drive Mode: $SHARED_DRIVE
 
 File List:
 EOF
     
-    for fasta_file in "${fasta_files[@]}"; do
-        local filename=$(basename "$fasta_file")
-        local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
-        local seq_count=$(grep -c "^>" "$fasta_file" 2>/dev/null || echo "0")
-        echo "  - ${filename} (${filesize}, ${seq_count} sequences)" >> "$summary_file"
+    for upload_file in "${all_files[@]}"; do
+        local filename=$(basename "$upload_file")
+        local filesize=$(ls -lh "$upload_file" | awk '{print $5}')
+        local file_type="unknown"
+        local extra_info=""
+        
+        # Determine file type and get relevant info
+        case "$filename" in
+            *.fasta|*.fa)
+                file_type="FASTA"
+                local seq_count=$(grep -c "^>" "$upload_file" 2>/dev/null || echo "0")
+                extra_info=", ${seq_count} sequences"
+                ;;
+            *.tsv|*.csv)
+                file_type="Data"
+                local line_count=$(wc -l < "$upload_file" 2>/dev/null || echo "0")
+                extra_info=", ${line_count} lines"
+                ;;
+            *.log|*.txt)
+                file_type="Log/Text"
+                local line_count=$(wc -l < "$upload_file" 2>/dev/null || echo "0")
+                extra_info=", ${line_count} lines"
+                ;;
+            *.bam)
+                file_type="BAM"
+                ;;
+            *.vcf|*.vcf.gz|*.bcf)
+                file_type="VCF"
+                ;;
+            *.bai|*.tbi|*.csi)
+                file_type="Index"
+                ;;
+        esac
+        
+        echo "  - ${filename} (${filesize}, ${file_type}${extra_info})" >> "$summary_file"
     done
     
     # Add debug section to summary
@@ -574,24 +617,24 @@ EOF
         echo -e "${YELLOW}${WARNING_SYMBOL}${NC} Summary upload failed"
     fi
     
-    # Upload FASTA files
+    # Upload all files
     local success=0
     local failed=0
     
-    echo -e "${PROCESSING_SYMBOL} Uploading FASTA files..."
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Processing ${#fasta_files[@]} files..."
+    echo -e "${PROCESSING_SYMBOL} Uploading all files..."
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Processing ${#all_files[@]} files..."
     
-    for i in "${!fasta_files[@]}"; do
-        local fasta_file="${fasta_files[$i]}"
-        local filename=$(basename "$fasta_file")
-        local filesize=$(ls -lh "$fasta_file" | awk '{print $5}')
+    for i in "${!all_files[@]}"; do
+        local upload_file="${all_files[$i]}"
+        local filename=$(basename "$upload_file")
+        local filesize=$(ls -lh "$upload_file" | awk '{print $5}')
         
-        echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize}) [$(($i + 1))/${#fasta_files[@]}]"
+        echo -e "  ${PROCESSING_SYMBOL} ${filename} (${filesize}) [$(($i + 1))/${#all_files[@]}]"
         debug_log "Starting upload for file $((i + 1))"
         
         # Continue with upload even if one fails
         debug_log "About to call upload_file_to_drive"
-        if upload_file_to_drive "$fasta_file" "$upload_folder_id"; then
+        if upload_file_to_drive "$upload_file" "$upload_folder_id"; then
             echo -e "    ${GREEN}${SUCCESS_SYMBOL}${NC} Success"
             debug_log "upload_file_to_drive returned success"
             success=$((success + 1))

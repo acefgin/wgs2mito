@@ -75,13 +75,26 @@ upload_to_google_drive() {
         return 1
     fi
     
-    local fasta_files=($(find "$source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null))
-    if [[ ${#fasta_files[@]} -eq 0 ]]; then
-        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No FASTA files found in $source_dir"
+    # Find all uploadable files (FASTA, logs, TSV, etc.)
+    local all_files=()
+    local fasta_files=($(find "$source_dir" -name "*.fasta" -o -name "*.fa" -type f 2>/dev/null))
+    local log_files=($(find "$source_dir" -name "*.log" -o -name "*.txt" -type f 2>/dev/null))
+    local data_files=($(find "$source_dir" -name "*.tsv" -o -name "*.csv" -type f 2>/dev/null))
+    local other_files=($(find "$source_dir" -name "*.bam" -o -name "*.vcf" -o -name "*.vcf.gz" -o -name "*.bcf" -o -name "*.bai" -o -name "*.tbi" -o -name "*.csi" -type f 2>/dev/null))
+    
+    # Combine all file arrays
+    all_files=("${fasta_files[@]}" "${log_files[@]}" "${data_files[@]}" "${other_files[@]}")
+    
+    if [[ ${#all_files[@]} -eq 0 ]]; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No uploadable files found in $source_dir"
         return 1
     fi
     
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#fasta_files[@]}${NC} FASTA files to upload"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found ${BOLD}${#all_files[@]}${NC} files to upload"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - FASTA files: ${#fasta_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Log/Text files: ${#log_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Data files (TSV/CSV): ${#data_files[@]}"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC}   - Other files (BAM/VCF): ${#other_files[@]}"
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Using upload script: $GDRIVE_SCRIPT_PATH"
     
     # Prepare command arguments
@@ -120,10 +133,10 @@ ask_google_drive_upload() {
     echo "=================================================="
     echo "GOOGLE DRIVE UPLOAD OPTION"
     echo "=================================================="
-    echo "Would you like to upload the generated FASTA files to Google Drive?"
+    echo "Would you like to upload the generated files to Google Drive?"
     echo ""
     echo "This will:"
-    echo "  - Upload all *_mito_sequences.fasta files using OAuth authentication"
+    echo "  - Upload all FASTA, log, TSV, and other result files using OAuth authentication"
     if [[ -n "$GDRIVE_PARENT_FOLDER" ]]; then
         echo "  - Upload directly to specified folder (ID: $GDRIVE_PARENT_FOLDER)"
         if [[ "$GDRIVE_SHARED_DRIVE" == "true" ]]; then
@@ -185,7 +198,7 @@ get_unuploaded_files() {
         if ! check_upload_tag "$file"; then
             unuploaded_files+=("$file")
         fi
-    done < <(find "$source_dir" -name "*_mito_sequences.fasta" -type f -print0 2>/dev/null)
+    done < <(find "$source_dir" \( -name "*.fasta" -o -name "*.fa" -o -name "*.log" -o -name "*.txt" -o -name "*.tsv" -o -name "*.csv" -o -name "*.bam" -o -name "*.vcf" -o -name "*.vcf.gz" -o -name "*.bcf" -o -name "*.bai" -o -name "*.tbi" -o -name "*.csi" \) -type f -print0 2>/dev/null)
     
     printf '%s\n' "${unuploaded_files[@]}"
 }
@@ -213,18 +226,18 @@ handle_google_drive_upload() {
     
     # Check for files that haven't been uploaded yet
     local unuploaded_files=($(get_unuploaded_files "$upload_source_dir"))
-    local total_fasta_count=$(find "$upload_source_dir" -name "*_mito_sequences.fasta" -type f 2>/dev/null | wc -l)
+    local total_file_count=$(find "$upload_source_dir" \( -name "*.fasta" -o -name "*.fa" -o -name "*.log" -o -name "*.txt" -o -name "*.tsv" -o -name "*.csv" -o -name "*.bam" -o -name "*.vcf" -o -name "*.vcf.gz" -o -name "*.bcf" -o -name "*.bai" -o -name "*.tbi" -o -name "*.csi" \) -type f 2>/dev/null | wc -l)
     local unuploaded_count=${#unuploaded_files[@]}
     
-    if [[ $total_fasta_count -eq 0 ]]; then
-        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No FASTA files found for Google Drive upload."
+    if [[ $total_file_count -eq 0 ]]; then
+        echo -e "${YELLOW}${WARNING_SYMBOL}${NC} No uploadable files found for Google Drive upload."
         return 1
     fi
     
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found $total_fasta_count total FASTA files, $unuploaded_count not yet uploaded"
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Found $total_file_count total files, $unuploaded_count not yet uploaded"
     
     if [[ $unuploaded_count -eq 0 ]]; then
-        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} All FASTA files already uploaded to Google Drive"
+        echo -e "${GREEN}${SUCCESS_SYMBOL}${NC} All files already uploaded to Google Drive"
         echo "Google Drive upload: SKIPPED (all files already uploaded)" >> "$SUCCESS_LOG"
         return 0
     fi
@@ -245,7 +258,7 @@ handle_google_drive_upload() {
         return 0
     fi
     
-    echo -e "${BLUE}${INFO_SYMBOL}${NC} Uploading new FASTA files to Google Drive..."
+    echo -e "${BLUE}${INFO_SYMBOL}${NC} Uploading new files to Google Drive..."
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Upload source directory: $upload_source_dir"
     echo -e "${BLUE}${INFO_SYMBOL}${NC} Target: Shared Drive folder ID 1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
     

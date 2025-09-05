@@ -18,6 +18,116 @@ log_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
+# Function to setup disk formatting and mounting
+setup_data_disk() {
+    local device="/dev/nvme1n1"
+    local mount_point="/mnt/data"
+    
+    log_info "Checking if data disk setup is needed..."
+    
+    # Check if already mounted
+    if mountpoint -q "$mount_point"; then
+        log_success "$mount_point is already mounted, skipping disk setup"
+        return 0
+    fi
+    
+    # Check if device exists
+    if [[ ! -b "$device" ]]; then
+        log_warn "Device $device not found, skipping disk setup (might not be an AWS instance with additional storage)"
+        return 0
+    fi
+    
+    log_info "Setting up data disk $device..."
+    
+    # Check if device is already formatted with XFS
+    if ! blkid "$device" | grep -q "TYPE=\"xfs\""; then
+        log_info "Formatting $device with XFS filesystem..."
+        if ! sudo mkfs.xfs -f "$device"; then
+            log_error "Failed to format $device with XFS"
+            exit 1
+        fi
+        log_success "Successfully formatted $device with XFS"
+    else
+        log_info "Device $device already has XFS filesystem"
+    fi
+    
+    # Create mount point if it doesn't exist
+    if [[ ! -d "$mount_point" ]]; then
+        log_info "Creating mount point $mount_point..."
+        sudo mkdir -p "$mount_point"
+    fi
+    
+    # Mount the device
+    log_info "Mounting $device to $mount_point..."
+    if ! sudo mount "$device" "$mount_point"; then
+        log_error "Failed to mount $device to $mount_point"
+        exit 1
+    fi
+    
+    # Change ownership to current user
+    log_info "Setting ownership of $mount_point to $USER..."
+    sudo chown "$USER:$USER" "$mount_point"
+    sudo chmod 755 "$mount_point"
+    
+    # Add to /etc/fstab for persistent mounting
+    local uuid=$(blkid -s UUID -o value "$device")
+    local fstab_entry="UUID=$uuid $mount_point xfs defaults,nofail 0 2"
+    
+    if ! grep -q "$mount_point" /etc/fstab; then
+        log_info "Adding entry to /etc/fstab for persistent mounting..."
+        echo "$fstab_entry" | sudo tee -a /etc/fstab
+        log_success "Added fstab entry: $fstab_entry"
+    else
+        log_info "Mount point already exists in /etc/fstab"
+    fi
+    
+    # Verify the setup
+    log_info "Verifying disk setup..."
+    if mountpoint -q "$mount_point" && [[ -w "$mount_point" ]]; then
+        local available_space=$(df -h "$mount_point" | tail -1 | awk '{print $4}')
+        log_success "Data disk setup complete! Available space: $available_space"
+        log_info "Mount point: $mount_point (owned by $USER)"
+    else
+        log_error "Disk setup verification failed"
+        exit 1
+    fi
+}
+
+# Function to install essential system packages
+install_system_packages() {
+    log_info "Installing essential system packages..."
+    
+    # Check if we need to install packages
+    local missing_packages=()
+    
+    for pkg in bzip2 curl ca-certificates tar; do
+        if ! dpkg -l | grep -q "^ii  $pkg "; then
+            missing_packages+=("$pkg")
+        fi
+    done
+    
+    if [[ ${#missing_packages[@]} -eq 0 ]]; then
+        log_success "All required system packages are already installed"
+        return 0
+    fi
+    
+    log_info "Missing packages: ${missing_packages[*]}"
+    log_info "Updating package lists..."
+    
+    if ! sudo apt-get update; then
+        log_error "Failed to update package lists"
+        exit 1
+    fi
+    
+    log_info "Installing packages: bzip2 curl ca-certificates tar"
+    if ! sudo apt-get install -y bzip2 curl ca-certificates tar; then
+        log_error "Failed to install required system packages"
+        exit 1
+    fi
+    
+    log_success "System packages installed successfully"
+}
+
 # Debug function for troubleshooting
 debug_micromamba() {
     log_info "Debugging micromamba setup..."
@@ -154,7 +264,13 @@ echo "MT Pipeline Auto-Setup & Batch Runner"
 echo "=========================================="
 echo
 
-# Check system requirements first
+# Setup data disk first (for AWS instances)
+setup_data_disk
+
+# Install essential system packages
+install_system_packages
+
+# Check system requirements
 check_system_requirements
 
 # Check if micromamba is available, install if not
