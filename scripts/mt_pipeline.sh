@@ -515,6 +515,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   fasterq_success=false
   last_cpu_check=$(date +%s)
   last_cpu_time=0
+  prev_size=""  # Initialize for temp directory size monitoring
   cpu_inactive_threshold=3600  # 1 hour of no CPU activity
   check_interval=60  # Check every minute
   
