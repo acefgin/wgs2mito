@@ -328,16 +328,45 @@ if ! micromamba activate mito_pipeline 2>/dev/null; then
     fi
 fi
 
-# Verify tools are available
-log_info "Verifying required tools..."
+# Enhanced tool verification with version checking
+log_info "Verifying required tools with version information..."
+declare -A TOOL_VERSIONS
+declare -A TOOL_PATHS
+
 for tool in fastq-dump fasterq-dump sam-dump prefetch minimap2 samtools bcftools; do
     if command -v "$tool" >/dev/null 2>&1; then
-        log_success "$tool: $(which "$tool")"
+        TOOL_PATHS["$tool"]=$(which "$tool")
+        
+        # Get version information
+        case "$tool" in
+            fasterq-dump|fastq-dump|sam-dump|prefetch)
+                TOOL_VERSIONS["$tool"]=$("$tool" --version 2>&1 | head -1 | grep -o '[0-9]\+\.[0-9]\+\.[0-9]\+' || echo "unknown")
+                ;;
+            minimap2)
+                TOOL_VERSIONS["$tool"]=$("$tool" --version 2>&1 | head -1 || echo "unknown")
+                ;;
+            samtools|bcftools)
+                TOOL_VERSIONS["$tool"]=$("$tool" --version 2>&1 | head -1 | grep -o '[0-9]\+\.[0-9]\+\.*[0-9]*' || echo "unknown")
+                ;;
+        esac
+        
+        log_success "$tool: ${TOOL_PATHS[$tool]} (v${TOOL_VERSIONS[$tool]})"
     else
-        echo "ERROR: $tool not found in mito_pipeline environment"
+        log_error "$tool not found in mito_pipeline environment"
+        log_error "This indicates an incomplete environment setup"
         exit 1
     fi
 done
+
+# Check for potential version conflicts or issues
+log_info "Checking for potential tool compatibility issues..."
+if [[ "${TOOL_VERSIONS[samtools]}" < "1.10" ]]; then
+    log_warn "samtools version ${TOOL_VERSIONS[samtools]} is quite old - consider updating"
+fi
+
+if [[ "${TOOL_VERSIONS[minimap2]}" < "2.20" ]]; then
+    log_warn "minimap2 version ${TOOL_VERSIONS[minimap2]} may have performance issues with large files"
+fi
 
 # Show tool versions
 log_info "Tool versions:"
@@ -347,6 +376,57 @@ echo "  samtools: $(samtools --version | head -1)"
 echo "  bcftools: $(bcftools --version | head -1)"
 echo
 
-# Run the actual batch script
+# Enhanced batch script execution with monitoring
 log_info "Starting mt_batch.sh with environment activated..."
-exec bash "$SCRIPT_DIR/mt_batch.sh" "$@"
+log_info "Command: bash $SCRIPT_DIR/mt_batch.sh $*"
+
+# Set up environment variables for enhanced debugging
+export DEBUG="${DEBUG:-0}"
+if [[ "$*" =~ --debug ]]; then
+    export DEBUG=1
+    log_info "Debug mode enabled via command line"
+fi
+
+# Create a monitoring script for the batch process
+BATCH_MONITOR_LOG="mt_batch_monitor_$(date +%Y%m%d_%H%M%S).log"
+log_info "Batch monitoring log: $BATCH_MONITOR_LOG"
+
+# Start resource monitoring in background
+if [[ "$DEBUG" == "1" ]]; then
+    {
+        while true; do
+            echo "[$(date +'%F %T')] MONITOR: $(free -h | grep Mem:)" >> "$BATCH_MONITOR_LOG"
+            echo "[$(date +'%F %T')] MONITOR: Load: $(uptime | grep -o 'load average:.*')" >> "$BATCH_MONITOR_LOG"
+            if [[ -d "/mnt/data" ]]; then
+                echo "[$(date +'%F %T')] MONITOR: NVMe: $(df -h /mnt/data | tail -1)" >> "$BATCH_MONITOR_LOG"
+            fi
+            sleep 300  # Every 5 minutes
+        done
+    } &
+    MONITOR_PID=$!
+    log_info "Started resource monitoring (PID: $MONITOR_PID)"
+fi
+
+# Execute the batch script with enhanced error handling
+if bash "$SCRIPT_DIR/mt_batch.sh" "$@"; then
+    BATCH_EXIT_CODE=0
+    log_success "mt_batch.sh completed successfully"
+else
+    BATCH_EXIT_CODE=$?
+    log_error "mt_batch.sh failed with exit code: $BATCH_EXIT_CODE"
+    
+    # Capture final system state for debugging
+    log_error "Final system state:"
+    log_error "  Memory: $(free -h | grep Mem: || echo 'unknown')"
+    log_error "  Disk: $(df -h /mnt/data 2>/dev/null | tail -1 || echo 'unknown')"
+    log_error "  Processes: $(pgrep -f 'fasterq-dump\|minimap2\|samtools' | wc -l || echo '0') active"
+fi
+
+# Stop monitoring
+if [[ -n "${MONITOR_PID:-}" ]]; then
+    kill "$MONITOR_PID" 2>/dev/null || true
+    wait "$MONITOR_PID" 2>/dev/null || true
+    log_info "Stopped resource monitoring"
+fi
+
+exit $BATCH_EXIT_CODE

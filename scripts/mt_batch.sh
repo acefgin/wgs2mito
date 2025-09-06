@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mt_batch.sh — safe parallel runner for mt_pipeline.sh
+# mt_batch.sh — safe parallel runner for mt_pipeline.sh with enhanced debugging
 # Usage:
-#   bash mt_batch.sh <srr_list.txt> <mt_ref.fasta> <outdir> [--threads N] [--jobs P] [--resume] [--dry-run]
+#   bash mt_batch.sh <srr_list.txt> <mt_ref.fasta> <outdir> [--threads N] [--jobs P] [--resume] [--dry-run] [--debug]
+
+# Load process monitoring utilities
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/process_monitor.sh" ]]; then
+    source "$SCRIPT_DIR/process_monitor.sh"
+    MONITORING_AVAILABLE=true
+else
+    echo "WARNING: process_monitor.sh not found - enhanced debugging disabled"
+    MONITORING_AVAILABLE=false
+    # Fallback logging functions
+    log_info() { echo "[INFO] $*" >&2; }
+    log_warn() { echo "[WARN] $*" >&2; }
+    log_error() { echo "[ERROR] $*" >&2; }
+fi
 
 if [[ $# -lt 3 ]]; then
   echo "Usage: $0 <srr_list.txt> <mt_ref.fasta> <outdir> [--threads N] [--jobs P] [--resume] [--dry-run]" >&2
@@ -19,6 +33,7 @@ THREADS=4  # 4 threads per job allows 2 jobs to use all 8 vCPUs
 JOBS=2     # Start conservative, can increase to 4 for I/O bound workloads
 RESUME=0
 DRYRUN=0
+DEBUG=0    # Enhanced debugging mode
 
 # Create flags to track if user specified threads/jobs
 USER_SPECIFIED_THREADS=0
@@ -38,6 +53,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --resume)  RESUME=1; shift;;
     --dry-run) DRYRUN=1; shift;;
+    --debug)   DEBUG=1; shift;;
     *) echo "Unknown option: $1" >&2; exit 2;;
   esac
 done
@@ -122,8 +138,12 @@ run_one() {
   
   # Export environment variables for pipeline.sh
   export PREFETCH_MAX_SIZE="20G"  # Allow large SRA files (must use "G" not "GB")
-
-  echo "[$(date +'%F %T')] [$SRR] START (threads=$THREADS)"
+  
+  # Enhanced logging with process tracking
+  log_info "[$SRR] START (threads=$THREADS, PID=$$)"
+  
+  # Set current SRR for process monitoring
+  export CURRENT_SRR="$SRR"
 
   # resume: if BAM exists & summary already has line, skip
   if [[ $RESUME -eq 1 && -s "$BAM" ]]; then
@@ -159,23 +179,96 @@ run_one() {
     job_tmpdir="$LOCAL_NVME/${SRR}_tmp"
     mkdir -p "$job_tmpdir"
     export TMPDIR="$job_tmpdir"
+    log_info "[$SRR] Using NVMe temp directory: $job_tmpdir"
   fi
   
-  if ! bash "$PIPELINE" "$SRR" "$REF" "$OUTDIR" "$THREADS"; then
+  # Register process for monitoring
+  if [[ "$MONITORING_AVAILABLE" == "true" ]]; then
+    register_process "$SRR" "$$" "mt_pipeline.sh" "$LOG"
+  fi
+  
+  # Enhanced process execution with monitoring
+  log_info "[$SRR] Executing pipeline: $PIPELINE"
+  
+  # Start background progress monitoring if available
+  local monitor_pid=""
+  if [[ "$MONITORING_AVAILABLE" == "true" && "$DEBUG" == "1" ]]; then
+    monitor_fasterq_progress "$SRR" "$job_tmpdir" "$LOG" &
+    monitor_pid=$!
+    log_info "[$SRR] Started progress monitor (PID: $monitor_pid)"
+  fi
+  
+  # Execute the pipeline with enhanced error handling
+  if ! bash "$PIPELINE" "$SRR" "$REF" "$OUTDIR" "$THREADS" 2>&1 | tee -a "$LOG"; then
     exit_code=$?
+    log_error "[$SRR] Pipeline failed with exit code: $exit_code"
+    
+    # Capture additional debugging info on failure
+    if [[ "$DEBUG" == "1" ]]; then
+      log_error "[$SRR] Debugging information:"
+      log_error "[$SRR] Current processes:"
+      ps aux | grep -E "(fasterq-dump|sam-dump|minimap2|samtools)" | grep "$SRR" || true
+      
+      log_error "[$SRR] Disk usage in temp directory:"
+      if [[ -d "$job_tmpdir" ]]; then
+        du -sh "$job_tmpdir"/* 2>/dev/null | head -10 || true
+      fi
+      
+      log_error "[$SRR] Recent log entries:"
+      tail -20 "$LOG" 2>/dev/null || true
+    fi
   else
     exit_code=0
+    log_info "[$SRR] Pipeline completed successfully"
   fi
   
-  # Clean up job-specific temp directory and report storage usage
+  # Stop progress monitoring
+  if [[ -n "$monitor_pid" ]]; then
+    kill "$monitor_pid" 2>/dev/null || true
+    wait "$monitor_pid" 2>/dev/null || true
+  fi
+  
+  # Enhanced cleanup with better error handling
   if [[ -n "$LOCAL_NVME" && -d "$job_tmpdir" ]]; then
     local temp_size=$(du -sh "$job_tmpdir" 2>/dev/null | cut -f1 || echo "0")
-    echo "[$(date +'%F %T')] [$SRR] Cleaning up job-specific temp directory ($temp_size): $job_tmpdir"
-    rm -rf "$job_tmpdir"
+    log_info "[$SRR] Cleaning up job-specific temp directory ($temp_size): $job_tmpdir"
+    
+    # Check for active processes before cleanup
+    local active_procs=$(pgrep -f "$SRR" 2>/dev/null | wc -l || echo "0")
+    if [[ $active_procs -gt 0 ]]; then
+      log_warn "[$SRR] Warning: $active_procs processes still running for this SRR"
+      if [[ "$DEBUG" == "1" ]]; then
+        pgrep -f "$SRR" -l 2>/dev/null || true
+      fi
+    fi
+    
+    # Safe removal with retry
+    local cleanup_attempts=0
+    while [[ -d "$job_tmpdir" && $cleanup_attempts -lt 3 ]]; do
+      rm -rf "$job_tmpdir" 2>/dev/null || true
+      if [[ -d "$job_tmpdir" ]]; then
+        cleanup_attempts=$((cleanup_attempts + 1))
+        log_warn "[$SRR] Cleanup attempt $cleanup_attempts failed, retrying..."
+        sleep 2
+      fi
+    done
+    
+    if [[ -d "$job_tmpdir" ]]; then
+      log_error "[$SRR] Failed to clean up temp directory after 3 attempts"
+      if [[ "$DEBUG" == "1" ]]; then
+        log_error "[$SRR] Remaining files:"
+        ls -la "$job_tmpdir" 2>/dev/null | head -10 || true
+      fi
+    fi
     
     # Also clean up any remaining files in the parent LOCAL_NVME directory for this SRR
     find "$LOCAL_NVME" -name "*${SRR}*" -type f -delete 2>/dev/null || true
     find "$LOCAL_NVME" -name "*${SRR}*" -type d -exec rm -rf {} + 2>/dev/null || true
+  fi
+  
+  # Unregister process from monitoring
+  if [[ "$MONITORING_AVAILABLE" == "true" ]]; then
+    unregister_process "$SRR" "$exit_code"
   fi
   end_ts=$(date +%s)
   elapsed=$(( end_ts - start_ts ))
@@ -295,27 +388,78 @@ if [[ -n "$LOCAL_NVME" ]]; then
   echo
 fi
 
-# Cleanup function for local NVMe
+# Enhanced cleanup function with process-aware safety
 cleanup_nvme() {
-  if [[ -n "$LOCAL_NVME" && -d "$LOCAL_NVME" ]]; then
-    local nvme_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "unknown")
-    echo "Cleaning up local NVMe temporary directory ($nvme_size): $LOCAL_NVME"
+  log_info "Initiating NVMe cleanup process"
+  
+  if [[ "$MONITORING_AVAILABLE" == "true" ]]; then
+    log_info "Using safe cleanup with process monitoring"
+    # Use enhanced safe cleanup that waits for processes
+    if ! safe_cleanup "$LOCAL_NVME" 1800 false; then
+      log_error "Safe cleanup failed - some processes may still be running"
+      
+      if [[ "$DEBUG" == "1" ]]; then
+        log_error "Attempting force cleanup in debug mode"
+        safe_cleanup "$LOCAL_NVME" 60 true
+      else
+        log_error "Skipping cleanup to avoid data corruption"
+        log_error "Manual cleanup may be required: $LOCAL_NVME"
+        return 1
+      fi
+    fi
+  else
+    # Fallback cleanup without process monitoring
+    log_warn "Using basic cleanup (process monitoring unavailable)"
     
-    # First try to clean up any remaining job-specific directories
-    find "$LOCAL_NVME" -maxdepth 1 -type d -name "*_tmp" -exec rm -rf {} + 2>/dev/null || true
-    
-    # Then remove the entire LOCAL_NVME directory
-    rm -rf "$LOCAL_NVME" 2>/dev/null || true
-    
-    # Verify cleanup
-    if [[ -d "$LOCAL_NVME" ]]; then
-      echo "WARNING: Could not completely remove $LOCAL_NVME - some files may remain"
-      ls -la "$LOCAL_NVME" 2>/dev/null || true
-    else
-      echo "✓ Successfully cleaned up NVMe temporary directory"
+    if [[ -n "$LOCAL_NVME" && -d "$LOCAL_NVME" ]]; then
+      local nvme_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "unknown")
+      log_info "Cleaning up local NVMe temporary directory ($nvme_size): $LOCAL_NVME"
+      
+      # Check for any running processes first
+      local running_jobs=$(pgrep -f "mt_pipeline.sh\|fasterq-dump\|minimap2" 2>/dev/null | wc -l || echo "0")
+      if [[ $running_jobs -gt 0 ]]; then
+        log_warn "Warning: $running_jobs processes still running - cleanup may be unsafe"
+        if [[ "$DEBUG" != "1" ]]; then
+          log_warn "Skipping cleanup to avoid interrupting active processes"
+          return 1
+        fi
+      fi
+      
+      # First try to clean up any remaining job-specific directories
+      find "$LOCAL_NVME" -maxdepth 1 -type d -name "*_tmp" -exec rm -rf {} + 2>/dev/null || true
+      
+      # Then remove the entire LOCAL_NVME directory
+      rm -rf "$LOCAL_NVME" 2>/dev/null || true
+      
+      # Verify cleanup
+      if [[ -d "$LOCAL_NVME" ]]; then
+        log_error "Could not completely remove $LOCAL_NVME - some files may remain"
+        if [[ "$DEBUG" == "1" ]]; then
+          ls -la "$LOCAL_NVME" 2>/dev/null | head -10 || true
+        fi
+      else
+        log_info "✓ Successfully cleaned up NVMe temporary directory"
+      fi
     fi
   fi
 }
+
+# Enhanced signal handling
+cleanup_on_signal() {
+  local signal="$1"
+  log_warn "Received signal $signal - initiating graceful shutdown"
+  
+  # Give processes time to complete current operations
+  log_info "Waiting 30 seconds for processes to complete current operations..."
+  sleep 30
+  
+  cleanup_nvme
+  exit 1
+}
+
+# Set up signal handlers
+trap 'cleanup_on_signal TERM' TERM
+trap 'cleanup_on_signal INT' INT
 trap cleanup_nvme EXIT
 
 # Handle reference path with spaces by quoting it
@@ -331,17 +475,50 @@ exec 9<>"$fifo"
 rm -f "$fifo"
 for ((i=0; i<JOBS; i++)); do echo >&9; done
 
+# Enhanced job spawning with monitoring
+log_info "Starting batch processing with $JOBS parallel jobs"
+if [[ "$DEBUG" == "1" ]]; then
+  log_info "Debug mode enabled - enhanced monitoring active"
+fi
+
+# Resource monitoring in background if available
+if [[ "$MONITORING_AVAILABLE" == "true" && "$DEBUG" == "1" ]]; then
+  {
+    while true; do
+      sleep 300  # Monitor every 5 minutes
+      monitor_resources "$LOCAL_NVME" 100
+    done
+  } &
+  RESOURCE_MONITOR_PID=$!
+fi
+
 # Read SRRs safely and spawn jobs
+JOB_COUNT=0
 while IFS= read -r SRR; do
   [[ -z "$SRR" ]] && continue
+  
+  JOB_COUNT=$((JOB_COUNT + 1))
+  log_info "Queuing job $JOB_COUNT/$TOTAL_SRRS: $SRR"
+  
   read -u 9  # take a token
   {
+    log_info "Starting job for $SRR"
     run_one "$SRR" || true
+    log_info "Completed job for $SRR"
     echo >&9      # return token
   } &
 done < <(parse_srrs)
 
+log_info "All jobs queued, waiting for completion..."
 wait
+log_info "All jobs completed"
+
+# Stop resource monitoring
+if [[ -n "${RESOURCE_MONITOR_PID:-}" ]]; then
+  kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true
+  wait "$RESOURCE_MONITOR_PID" 2>/dev/null || true
+fi
+
 exec 9>&- 9<&-
 
 # Final cleanup report

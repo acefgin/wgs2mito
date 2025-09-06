@@ -43,8 +43,15 @@ cleanup_temp_files "*${SRR}*" "previous run temporary"
 START_TIME=$(date +%s)
 START_TIME_READABLE=$(date +'%F %T')
 
-# ---------- small utils ----------------------------------------------------
+# ---------- enhanced logging utils ----------------------------------------------------
 log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
+log_error() { echo "[$(date +'%F %T')] [$SRR] ERROR: $*" | tee -a "$LOG" >&2; }
+log_warn() { echo "[$(date +'%F %T')] [$SRR] WARN: $*" | tee -a "$LOG" >&2; }
+log_debug() { 
+    if [[ "${DEBUG:-0}" == "1" ]]; then
+        echo "[$(date +'%F %T')] [$SRR] DEBUG: $*" | tee -a "$LOG" >&2; 
+    fi
+}
 log_timing() {
     local current_time=$(date +%s)
     local elapsed=$((current_time - START_TIME))
@@ -52,6 +59,27 @@ log_timing() {
     local minutes=$(((elapsed % 3600) / 60))
     local seconds=$((elapsed % 60))
     printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" | tee -a "$LOG" >&2
+}
+
+# Enhanced error handling
+handle_critical_error() {
+    local error_msg="$1"
+    local exit_code="${2:-1}"
+    
+    log_error "CRITICAL ERROR: $error_msg"
+    log_error "Process will exit with code $exit_code"
+    
+    # Capture system state for debugging
+    log_error "System state at error:"
+    log_error "  Available disk space: $(df -h "$TMPDIR" 2>/dev/null | tail -1 || echo 'unknown')"
+    log_error "  Memory usage: $(free -h | grep Mem: || echo 'unknown')"
+    log_error "  Active processes: $(pgrep -f "$SRR" 2>/dev/null | wc -l || echo '0')"
+    
+    # Clean up before exit
+    log_error "Performing emergency cleanup..."
+    rm -rf "$TMPDIR"/*"$SRR"* 2>/dev/null || true
+    
+    exit "$exit_code"
 }
 require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' not found" >&2; exit 127; }; done; }
 
@@ -357,31 +385,121 @@ if [[ ! -f "$BAM_SORT" ]]; then
     log "Reducing threads to $FASTQ_THREADS due to moderate space (${NVME_FREE_GB}GB available)"
   fi
   
-  if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+  # Enhanced fasterq-dump with progress monitoring and error handling
+  log "Starting fasterq-dump with enhanced monitoring..."
+  log_debug "Command: fasterq-dump --threads $FASTQ_THREADS --temp $TMPDIR --outdir $FASTQ_DIR --split-files $SRR"
+  
+  # Create a named pipe for monitoring fasterq-dump output
+  local fasterq_output="$TMPDIR/fasterq_${SRR}.output"
+  mkfifo "$fasterq_output" 2>/dev/null || handle_critical_error "Failed to create monitoring pipe"
+  
+  # Start fasterq-dump in background with output capture
+  fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_output" 2>&1 &
+  local fasterq_pid=$!
+  
+  log "fasterq-dump started (PID: $fasterq_pid)"
+  
+  # Monitor the process and output
+  local fasterq_success=false
+  local last_activity=$(date +%s)
+  local no_activity_threshold=1800  # 30 minutes
+  
+  {
+    while kill -0 "$fasterq_pid" 2>/dev/null; do
+      # Check for recent output
+      if read -t 60 line < "$fasterq_output"; then
+        echo "$line" | tee -a "$LOG"
+        last_activity=$(date +%s)
+        
+        # Look for progress indicators
+        if echo "$line" | grep -q "spots read\|written"; then
+          log_debug "Progress: $line"
+        fi
+      else
+        # Check if process is hung
+        local current_time=$(date +%s)
+        local inactive_time=$((current_time - last_activity))
+        
+        if [[ $inactive_time -gt $no_activity_threshold ]]; then
+          log_error "fasterq-dump appears hung (no activity for ${inactive_time}s)"
+          log_error "Terminating hung process..."
+          kill -TERM "$fasterq_pid" 2>/dev/null || true
+          sleep 10
+          kill -KILL "$fasterq_pid" 2>/dev/null || true
+          break
+        fi
+        
+        # Check temp directory growth as activity indicator
+        if [[ -d "$TMPDIR" ]]; then
+          local current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+          log_debug "Temp directory size: ${current_size}KB (inactive for ${inactive_time}s)"
+        fi
+      fi
+    done
+  } &
+  local monitor_pid=$!
+  
+  # Wait for fasterq-dump to complete
+  if wait "$fasterq_pid"; then
+    fasterq_success=true
     log "Successfully extracted FASTQ using fasterq-dump"
     log "Skipping compression to reduce CPU load and processing time"
+  else
+    local fasterq_exit_code=$?
+    log_error "fasterq-dump failed with exit code: $fasterq_exit_code"
+  fi
+  
+  # Clean up monitoring
+  kill "$monitor_pid" 2>/dev/null || true
+  wait "$monitor_pid" 2>/dev/null || true
+  rm -f "$fasterq_output" 2>/dev/null || true
+  
+  if [[ "$fasterq_success" == "true" ]]; then
+    # Success path continues as before
     
   else
-    log "fasterq-dump failed, trying two-step approach with prefetch..."
+    log_warn "fasterq-dump failed, trying two-step approach with prefetch..."
     
-    # Two-step approach: prefetch first, then fasterq-dump
-    if prefetch --verify no --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
-      log "Prefetch successful, now running fasterq-dump..."
+    # Enhanced two-step approach with better error handling
+    log "Attempting prefetch with enhanced monitoring..."
+    if timeout 3600 prefetch --verify no --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
+      log "Prefetch successful, now running fasterq-dump with monitoring..."
       
-      if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+      # Use the same enhanced monitoring for the retry
+      local fasterq_retry_output="$TMPDIR/fasterq_retry_${SRR}.output"
+      mkfifo "$fasterq_retry_output" 2>/dev/null || handle_critical_error "Failed to create retry monitoring pipe"
+      
+      timeout 7200 fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_retry_output" 2>&1 &
+      local retry_pid=$!
+      
+      # Monitor retry attempt
+      local retry_success=false
+      while kill -0 "$retry_pid" 2>/dev/null; do
+        if read -t 60 line < "$fasterq_retry_output"; then
+          echo "$line" | tee -a "$LOG"
+        fi
+      done &
+      local retry_monitor_pid=$!
+      
+      if wait "$retry_pid"; then
+        retry_success=true
         log "Successfully extracted FASTQ using two-step approach"
         
         # Clean up SRA file immediately after successful extraction
         rm -f "$SRA_CACHE_DIR"/"${SRR}"* 2>/dev/null || true
         log "Skipping compression to reduce CPU load and processing time"
-        
-      else
-        log "ERROR: fasterq-dump failed even with two-step approach for $SRR"
-        exit 1
+      fi
+      
+      # Clean up retry monitoring
+      kill "$retry_monitor_pid" 2>/dev/null || true
+      wait "$retry_monitor_pid" 2>/dev/null || true
+      rm -f "$fasterq_retry_output" 2>/dev/null || true
+      
+      if [[ "$retry_success" != "true" ]]; then
+        handle_critical_error "fasterq-dump failed even with two-step approach for $SRR" 1
       fi
     else
-      log "ERROR: Both prefetch and fasterq-dump failed for $SRR"
-      exit 1
+      handle_critical_error "Both prefetch and fasterq-dump failed for $SRR" 1
     fi
   fi
     
