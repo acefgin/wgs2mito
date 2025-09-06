@@ -228,8 +228,12 @@ index_ref() {
   header=$(grep "^>" "$REF" | head -n1 | sed 's/^>//')
   if [[ "$header" != "chrM" ]]; then
     local ALIAS="$OUTDIR/tmp/ref_chrM.fasta"
+    local LOCK_FILE="$ALIAS.lock"
+    
+    # Use file locking to prevent race conditions in parallel processing
     if [[ ! -f "$ALIAS" ]]; then
       log "Creating chrM-aliased reference"
+      
       # Ensure the tmp directory exists with robust error handling
       local alias_dir
       alias_dir="$(dirname "$ALIAS")"
@@ -237,16 +241,86 @@ index_ref() {
         log_error "Failed to create directory: $alias_dir"
         exit 1
       fi
-      # SAFE: only change the FIRST header line, copy everything else verbatim
-      if ! sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"; then
-        log_error "Failed to create chrM-aliased reference: $ALIAS"
-        exit 1
+      
+      # Use flock if available, otherwise use a simple lock file approach
+      if command -v flock >/dev/null 2>&1; then
+        # Use flock for atomic file creation
+        (
+          flock -x 200
+          # Double-check inside the lock to avoid duplicate work
+          if [[ ! -f "$ALIAS" ]]; then
+            log "Creating chrM-aliased reference (with flock protection)"
+            # Create temporary file first, then move atomically
+            local TEMP_ALIAS="${ALIAS}.tmp.$$"
+            if ! sed '1s/^>.*/>chrM/' "$REF" > "$TEMP_ALIAS"; then
+              rm -f "$TEMP_ALIAS"
+              log_error "Failed to create chrM-aliased reference: $ALIAS"
+              exit 1
+            fi
+            if ! mv "$TEMP_ALIAS" "$ALIAS"; then
+              rm -f "$TEMP_ALIAS"
+              log_error "Failed to move chrM-aliased reference to final location: $ALIAS"
+              exit 1
+            fi
+            if ! samtools faidx "$ALIAS"; then
+              log_error "Failed to index chrM-aliased reference: $ALIAS"
+              exit 1
+            fi
+            log "Successfully created and indexed chrM-aliased reference"
+          else
+            log "chrM-aliased reference already exists (created by another process)"
+          fi
+        ) 200>"$LOCK_FILE"
+        # Clean up lock file
+        rm -f "$LOCK_FILE"
+      else
+        # Fallback: simple lock file approach (less robust but better than nothing)
+        local timeout=60
+        local waited=0
+        while [[ -f "$LOCK_FILE" ]] && [[ $waited -lt $timeout ]]; do
+          log "Waiting for chrM reference creation lock (${waited}s/${timeout}s)..."
+          sleep 1
+          waited=$((waited + 1))
+        done
+        
+        if [[ $waited -ge $timeout ]]; then
+          log_warn "Lock timeout reached, proceeding anyway (may cause race condition)"
+          rm -f "$LOCK_FILE"
+        fi
+        
+        # Create lock file and proceed
+        echo "$$" > "$LOCK_FILE"
+        
+        # Double-check inside the lock
+        if [[ ! -f "$ALIAS" ]]; then
+          log "Creating chrM-aliased reference (with simple lock protection)"
+          # Create temporary file first, then move atomically
+          local TEMP_ALIAS="${ALIAS}.tmp.$$"
+          if ! sed '1s/^>.*/>chrM/' "$REF" > "$TEMP_ALIAS"; then
+            rm -f "$TEMP_ALIAS" "$LOCK_FILE"
+            log_error "Failed to create chrM-aliased reference: $ALIAS"
+            exit 1
+          fi
+          if ! mv "$TEMP_ALIAS" "$ALIAS"; then
+            rm -f "$TEMP_ALIAS" "$LOCK_FILE"
+            log_error "Failed to move chrM-aliased reference to final location: $ALIAS"
+            exit 1
+          fi
+          if ! samtools faidx "$ALIAS"; then
+            rm -f "$LOCK_FILE"
+            log_error "Failed to index chrM-aliased reference: $ALIAS"
+            exit 1
+          fi
+          log "Successfully created and indexed chrM-aliased reference"
+        else
+          log "chrM-aliased reference already exists (created by another process)"
+        fi
+        
+        # Clean up lock file
+        rm -f "$LOCK_FILE"
       fi
-      if ! samtools faidx "$ALIAS"; then
-        log_error "Failed to index chrM-aliased reference: $ALIAS"
-        exit 1
-      fi
-      log "Successfully created and indexed chrM-aliased reference"
+    else
+      log "chrM-aliased reference already exists"
     fi
   fi
 }
