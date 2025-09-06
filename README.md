@@ -86,8 +86,8 @@ For direct control over the mitochondrial extraction pipeline:
 
 # 3. Background batch processing (recommended for large datasets)
 ./scripts/run_background.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 2
-# 3a. For a 12 core, 30 GB system 
-./scripts/run_background.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 3 --jobs 4
+# 3a. For a 16 core, 60 GB system 
+./scripts/run_background.sh "./scripts/srrs.txt" "./reference/NC_010339.1 M.m.musculus.fasta" /mnt/data/mt_results/ --threads 4 --jobs 4
 
 # Monitor background job progress:
 tail -f mt_batch_*.log
