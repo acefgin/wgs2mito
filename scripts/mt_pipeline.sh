@@ -18,6 +18,9 @@ REF="${2:?Path to mitochondrial reference FASTA required}"
 OUTDIR="${3:?Output directory required}"
 THREADS="${4:-8}"
 
+# Normalize OUTDIR path - remove all trailing slashes to prevent double slashes
+OUTDIR="${OUTDIR%"${OUTDIR##*[!/]}"}"
+
 mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs}
 # Use separate tmp structure - prefer local NVMe if available
 : "${TMPDIR:=$OUTDIR/tmp}"
@@ -53,12 +56,12 @@ filter_progress_spam() {
     # Keep lines that have actual content beyond just percentages
     grep -E "." || true
 }
-log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
-log_error() { echo "[$(date +'%F %T')] [$SRR] ERROR: $*" | tee -a "$LOG" >&2; }
-log_warn() { echo "[$(date +'%F %T')] [$SRR] WARN: $*" | tee -a "$LOG" >&2; }
+log() { echo "[$(date +'%F %T')] [$SRR] $*" >&2; }
+log_error() { echo "[$(date +'%F %T')] [$SRR] ERROR: $*" >&2; }
+log_warn() { echo "[$(date +'%F %T')] [$SRR] WARN: $*" >&2; }
 log_debug() { 
     if [[ "${DEBUG:-0}" == "1" ]]; then
-        echo "[$(date +'%F %T')] [$SRR] DEBUG: $*" | tee -a "$LOG" >&2; 
+        echo "[$(date +'%F %T')] [$SRR] DEBUG: $*" >&2; 
     fi
 }
 log_timing() {
@@ -67,7 +70,7 @@ log_timing() {
     local hours=$((elapsed / 3600))
     local minutes=$(((elapsed % 3600) / 60))
     local seconds=$((elapsed % 60))
-    printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" | tee -a "$LOG" >&2
+    printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" >&2
 }
 
 # Enhanced error handling
@@ -95,11 +98,11 @@ require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' 
 # ---------- enhanced alignment availability check via NCBI data-access -----
 check_data_access_page() {
     local srr="$1"
-    echo "  Checking NCBI data access page for $srr..." | tee -a "$LOG"
+    echo "  Checking NCBI data access page for $srr..." >&2
     
     # Check if curl is available
     if ! command -v curl >/dev/null 2>&1; then
-        echo "    curl not available, cannot check data access page" | tee -a "$LOG"
+        echo "    curl not available, cannot check data access page" >&2
         return 2  # Return 2 to indicate method unavailable
     fi
     
@@ -107,16 +110,16 @@ check_data_access_page() {
     local temp_page="${TMPDIR}/data_access_${srr}.html"
     
     # Download the data access page with timeout
-    echo "    Fetching data access page..." | tee -a "$LOG"
+    echo "    Fetching data access page..." >&2
     if ! timeout 30 curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
-        echo "    Failed to fetch data access page for $srr" | tee -a "$LOG"
+        echo "    Failed to fetch data access page for $srr" >&2
         rm -f "$temp_page"
         return 1
     fi
     
     # Check if page was downloaded successfully
     if [[ ! -s "$temp_page" ]]; then
-        echo "    Empty or invalid data access page for $srr" | tee -a "$LOG"
+        echo "    Empty or invalid data access page for $srr" >&2
         rm -f "$temp_page"
         return 1
     fi
@@ -129,7 +132,7 @@ check_data_access_page() {
     # Check for "Original format" section
     if grep -qi "original format" "$temp_page"; then
         has_original_format=true
-        echo "    ✓ Found 'Original format' section" | tee -a "$LOG"
+        echo "    ✓ Found 'Original format' section" >&2
     fi
     
     # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
@@ -159,9 +162,9 @@ check_data_access_page() {
         fi
         
         if [[ ${#found_types[@]} -gt 0 ]]; then
-            echo "    ✓ Found alignment file indicators: ${found_types[*]}" | tee -a "$LOG"
+            echo "    ✓ Found alignment file indicators: ${found_types[*]}" >&2
         else
-            echo "    ✓ Found alignment file indicators" | tee -a "$LOG"
+            echo "    ✓ Found alignment file indicators" >&2
         fi
     fi
     
@@ -170,7 +173,7 @@ check_data_access_page() {
     while IFS= read -r url; do
         if [[ -n "$url" ]]; then
             s3_urls+=("$url")
-            echo "    S3 URL found: $url" | tee -a "$LOG"
+            echo "    S3 URL found: $url" >&2
         fi
     done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
     
@@ -184,13 +187,13 @@ check_data_access_page() {
     
     # Determine if alignment data is available
     if [[ "$has_original_format" == "true" ]] && [[ "$has_bam_files" == "true" ]]; then
-        echo "    ✓ Alignment data appears to be available for $srr" | tee -a "$LOG"
+        echo "    ✓ Alignment data appears to be available for $srr" >&2
         return 0
     elif [[ "$has_original_format" == "true" ]] || [[ "$has_bam_files" == "true" ]]; then
-        echo "    ? Partial alignment indicators found for $srr" | tee -a "$LOG"
+        echo "    ? Partial alignment indicators found for $srr" >&2
         return 0  # Assume available with partial indicators
     else
-        echo "    ✗ No alignment data indicators found for $srr" | tee -a "$LOG"
+        echo "    ✗ No alignment data indicators found for $srr" >&2
         return 1
     fi
 }
@@ -217,6 +220,8 @@ index_ref() {
     local ALIAS="$OUTDIR/tmp/ref_chrM.fasta"
     if [[ ! -f "$ALIAS" ]]; then
       log "Creating chrM-aliased reference"
+      # Ensure the tmp directory exists
+      mkdir -p "$(dirname "$ALIAS")"
       # SAFE: only change the FIRST header line, copy everything else verbatim
       sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"
       samtools faidx "$ALIAS"
@@ -337,7 +342,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log_timing "Starting prefetch download"
   # Filter out verbose progress output while keeping important messages
   prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | \
-    filter_progress_spam | tee -a "$LOG" || true
+    filter_progress_spam >&2 || true
   log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
@@ -423,7 +428,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
       if read -t "$check_interval" line < "$fasterq_output"; then
         # Filter out verbose progress percentages but keep important messages
         if echo "$line" | filter_progress_spam | grep -q .; then
-          echo "$line" | tee -a "$LOG"
+          echo "$line" >&2
           
           # Look for progress indicators (but not percentage spam)
           if echo "$line" | grep -q "spots read\|written\|progress\|MB\|GB\|reads processed"; then
@@ -530,7 +535,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
     # Enhanced two-step approach with better error handling
     log "Attempting prefetch with enhanced monitoring..."
     if timeout 3600 prefetch --verify no --max-size "$PREFETCH_MAX_SIZE" --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | \
-       filter_progress_spam | tee -a "$LOG"; then
+       filter_progress_spam >&2; then
       log "Prefetch successful, now running fasterq-dump with monitoring..."
       
       # Use the same enhanced monitoring for the retry
@@ -546,7 +551,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
         if read -t 60 line < "$fasterq_retry_output"; then
           # Filter out verbose progress percentages but keep important messages
           if echo "$line" | filter_progress_spam | grep -q .; then
-            echo "$line" | tee -a "$LOG"
+            echo "$line" >&2
           fi
         fi
       done &
@@ -700,5 +705,5 @@ log "PIPELINE COMPLETED for $SRR"
 log "End time: $END_TIME_READABLE"
 log "Extraction mode: $EXTRACT_MODE"
 log "Output sizes: BAM=$BAM_SIZE, VCF=$VCF_SIZE, Consensus=$CONSENSUS_SIZE"
-printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" | tee -a "$LOG" >&2
+printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" >&2
 log "=========================================="
