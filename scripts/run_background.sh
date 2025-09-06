@@ -106,54 +106,8 @@ if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
     fi
 fi
 
-# Clean up BAM files to save space after successful pipeline completion
-if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
-    echo ""
-    echo "=========================================="
-    echo "CLEANING UP BAM FILES TO SAVE SPACE"
-    echo "=========================================="
-    
-    # Clean up BAM files from the output directory
-    BAM_DIR="$OUTDIR_ARG/bam"
-    if [[ -d "$BAM_DIR" ]]; then
-        echo "Scanning for BAM files in: $BAM_DIR"
-        
-        # Count and report BAM files before cleanup
-        BAM_COUNT=$(find "$BAM_DIR" -name "*.bam" -o -name "*.bai" | wc -l)
-        if [[ $BAM_COUNT -gt 0 ]]; then
-            BAM_SIZE=$(du -sh "$BAM_DIR" 2>/dev/null | cut -f1 || echo "unknown")
-            echo "Found $BAM_COUNT BAM/index files consuming $BAM_SIZE of storage"
-            
-            # List files to be removed (for logging)
-            echo "Files to be cleaned up:"
-            find "$BAM_DIR" -name "*.bam" -o -name "*.bai" | while read -r file; do
-                file_size=$(du -h "$file" 2>/dev/null | cut -f1 || echo "?")
-                echo "  - $(basename "$file") ($file_size)"
-            done
-            
-            # Remove BAM and index files
-            echo "Removing BAM files and indexes..."
-            find "$BAM_DIR" -name "*.bam" -delete 2>/dev/null || true
-            find "$BAM_DIR" -name "*.bai" -delete 2>/dev/null || true
-            
-            # Remove empty BAM directory if it exists
-            if [[ -d "$BAM_DIR" ]] && [[ -z "$(ls -A "$BAM_DIR" 2>/dev/null)" ]]; then
-                rmdir "$BAM_DIR" 2>/dev/null || true
-                echo "Removed empty BAM directory"
-            fi
-            
-            echo "✓ BAM cleanup completed - freed $BAM_SIZE of storage"
-        else
-            echo "No BAM files found to clean up"
-        fi
-    else
-        echo "No BAM directory found at: $BAM_DIR"
-    fi
-    
-    echo "=========================================="
-    echo "BAM CLEANUP COMPLETED"
-    echo "=========================================="
-fi
+# Note: BAM files are now cleaned up immediately after each sample completes
+# This provides continuous storage savings during pipeline execution
 
 # If pipeline succeeded and Google Drive is available, upload results
 if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
@@ -308,7 +262,22 @@ echo "FINAL SUMMARY"
 echo "=========================================="
 echo "Pipeline Exit Code: $PIPELINE_EXIT_CODE"
 if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
-    echo "BAM Cleanup: ✓ Completed (space saved)"
+    echo "BAM Cleanup: ✓ Per-sample cleanup completed during processing"
+    
+    # Check if any BAM files remain (shouldn't be any)
+    BAM_DIR="$OUTDIR_ARG/bam"
+    if [[ -d "$BAM_DIR" ]]; then
+        REMAINING_BAMS=$(find "$BAM_DIR" -name "*.bam" -o -name "*.bai" 2>/dev/null | wc -l)
+        if [[ $REMAINING_BAMS -eq 0 ]]; then
+            echo "Storage Status: ✓ All BAM files cleaned up successfully"
+            # Remove empty BAM directory
+            rmdir "$BAM_DIR" 2>/dev/null || true
+        else
+            echo "Storage Status: ⚠ $REMAINING_BAMS BAM files remain (possible failures)"
+        fi
+    else
+        echo "Storage Status: ✓ No BAM directory (all cleaned up)"
+    fi
     
     # Report on summary file status
     SUMMARY_FILE="$OUTDIR_ARG/run_summary.tsv"
@@ -323,7 +292,7 @@ if [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
     echo "Upload Exit Code: $UPLOAD_EXIT_CODE"
 fi
 echo "Results Location: $OUTDIR_ARG"
-echo "Note: BAM files have been cleaned up to save storage space"
+echo "Note: BAM files cleaned up immediately after each sample completed"
 echo "Essential outputs preserved: consensus, logs, VCF, depth analysis, summary"
 echo "=========================================="
 

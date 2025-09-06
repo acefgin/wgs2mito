@@ -198,6 +198,30 @@ run_one() {
   fi
 
   append_summary "$SRR" "$mode" "$exit_code" "$elapsed" "$bam_bytes" "$reads" "$mean_depth"
+  
+  # Clean up BAM files immediately after successful processing to save space
+  if [[ $exit_code -eq 0 ]] && [[ -f "$BAM" ]]; then
+    # Get BAM file size before deletion for reporting
+    local bam_size=$(du -h "$BAM" 2>/dev/null | cut -f1 || echo "unknown")
+    local bai_size="0"
+    if [[ -f "${BAM}.bai" ]]; then
+      bai_size=$(du -h "${BAM}.bai" 2>/dev/null | cut -f1 || echo "0")
+    fi
+    
+    echo "[$(date +'%F %T')] [$SRR] Cleaning up BAM files to save space..."
+    echo "[$(date +'%F %T')] [$SRR]   Removing: $(basename "$BAM") ($bam_size)"
+    rm -f "$BAM" 2>/dev/null || true
+    
+    if [[ -f "${BAM}.bai" ]]; then
+      echo "[$(date +'%F %T')] [$SRR]   Removing: $(basename "${BAM}.bai") ($bai_size)"
+      rm -f "${BAM}.bai" 2>/dev/null || true
+    fi
+    
+    echo "[$(date +'%F %T')] [$SRR] ✓ BAM cleanup completed (freed $bam_size + $bai_size)"
+  elif [[ $exit_code -ne 0 ]]; then
+    echo "[$(date +'%F %T')] [$SRR] Skipping BAM cleanup due to processing failure"
+  fi
+  
   echo "[$(date +'%F %T')] [$SRR] DONE (mode=$mode exit=$exit_code elapsed=${elapsed}s)"
 }
 
