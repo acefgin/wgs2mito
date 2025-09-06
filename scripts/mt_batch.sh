@@ -234,7 +234,8 @@ run_one() {
     log_info "[$SRR] Cleaning up job-specific temp directory ($temp_size): $job_tmpdir"
     
     # Check for active processes before cleanup
-    local active_procs=$(pgrep -f "$SRR" 2>/dev/null | wc -l || echo "0")
+    local active_procs=$(pgrep -f "$SRR" 2>/dev/null | wc -l)
+    [[ -z "$active_procs" ]] && active_procs=0
     if [[ $active_procs -gt 0 ]]; then
       log_warn "[$SRR] Warning: $active_procs processes still running for this SRR"
       if [[ "$DEBUG" == "1" ]]; then
@@ -524,7 +525,7 @@ exec 9>&- 9<&-
 # Final cleanup report
 if [[ -n "$LOCAL_NVME" ]]; then
   if [[ -d "$LOCAL_NVME" ]]; then
-    local remaining_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "0")
+    remaining_size=$(du -sh "$LOCAL_NVME" 2>/dev/null | cut -f1 || echo "0")
     echo "Remaining temporary files: $remaining_size in $LOCAL_NVME"
   else
     echo "✓ All temporary directories cleaned up"

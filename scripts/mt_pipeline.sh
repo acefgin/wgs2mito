@@ -455,8 +455,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   rm -f "$fasterq_output" 2>/dev/null || true
   
   if [[ "$fasterq_success" == "true" ]]; then
-    # Success path continues as before
-    
+    log "FASTQ extraction completed successfully"
   else
     log_warn "fasterq-dump failed, trying two-step approach with prefetch..."
     
