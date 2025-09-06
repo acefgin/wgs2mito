@@ -21,7 +21,17 @@ THREADS="${4:-8}"
 # Normalize OUTDIR path - remove all trailing slashes to prevent double slashes
 OUTDIR="${OUTDIR%"${OUTDIR##*[!/]}"}"
 
-mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs}
+# Ensure base output directory exists before proceeding
+if ! mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs,tmp}; then
+  echo "FATAL: Could not create output directory structure: $OUTDIR" >&2
+  echo "This may indicate:" >&2
+  echo "  - Insufficient permissions" >&2
+  echo "  - Parent directory doesn't exist (e.g., /mnt/data/ on AWS)" >&2
+  echo "  - Disk space issues" >&2
+  echo "Current user: $(whoami)" >&2
+  echo "Directory path: $OUTDIR" >&2
+  exit 1
+fi
 # Use separate tmp structure - prefer local NVMe if available
 : "${TMPDIR:=$OUTDIR/tmp}"
 mkdir -p "$TMPDIR"
@@ -220,11 +230,23 @@ index_ref() {
     local ALIAS="$OUTDIR/tmp/ref_chrM.fasta"
     if [[ ! -f "$ALIAS" ]]; then
       log "Creating chrM-aliased reference"
-      # Ensure the tmp directory exists
-      mkdir -p "$(dirname "$ALIAS")"
+      # Ensure the tmp directory exists with robust error handling
+      local alias_dir
+      alias_dir="$(dirname "$ALIAS")"
+      if ! mkdir -p "$alias_dir"; then
+        log_error "Failed to create directory: $alias_dir"
+        exit 1
+      fi
       # SAFE: only change the FIRST header line, copy everything else verbatim
-      sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"
-      samtools faidx "$ALIAS"
+      if ! sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"; then
+        log_error "Failed to create chrM-aliased reference: $ALIAS"
+        exit 1
+      fi
+      if ! samtools faidx "$ALIAS"; then
+        log_error "Failed to index chrM-aliased reference: $ALIAS"
+        exit 1
+      fi
+      log "Successfully created and indexed chrM-aliased reference"
     fi
   fi
 }
