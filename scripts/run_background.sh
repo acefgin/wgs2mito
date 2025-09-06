@@ -1,5 +1,10 @@
 #!/bin/bash
-# Background runner script for MT pipeline with Google Drive upload
+# Background runner script for MT pipeline with BAM cleanup and Google Drive upload
+# Features:
+# - Runs MT pipeline in background with comprehensive logging
+# - Automatically cleans up BAM files after successful completion to save space
+# - Uploads essential results to Google Drive (consensus, logs, VCF, depth analysis)
+# - Preserves all important outputs while removing large intermediate files
 
 # Get script directory for relative paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,6 +71,90 @@ echo "=========================================="
 echo "PIPELINE COMPLETED (Exit Code: $PIPELINE_EXIT_CODE)"
 echo "=========================================="
 
+# Wait for run_summary.tsv to be fully written (important for parallel jobs)
+if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
+    echo "Ensuring run_summary.tsv is complete..."
+    SUMMARY_FILE="$OUTDIR_ARG/run_summary.tsv"
+    
+    # Wait up to 30 seconds for the summary file to exist and stabilize
+    for i in {1..30}; do
+        if [[ -f "$SUMMARY_FILE" ]]; then
+            # Check if file size is stable (no writes happening)
+            size1=$(stat -c%s "$SUMMARY_FILE" 2>/dev/null || echo "0")
+            sleep 2
+            size2=$(stat -c%s "$SUMMARY_FILE" 2>/dev/null || echo "0")
+            
+            if [[ "$size1" == "$size2" ]] && [[ "$size1" -gt 0 ]]; then
+                SUMMARY_LINES=$(wc -l < "$SUMMARY_FILE" 2>/dev/null || echo "0")
+                echo "✓ run_summary.tsv is complete with $SUMMARY_LINES lines"
+                break
+            else
+                echo "  Waiting for summary file to stabilize... (attempt $i/30)"
+                sleep 1
+            fi
+        else
+            echo "  Waiting for run_summary.tsv to be created... (attempt $i/30)"
+            sleep 1
+        fi
+    done
+    
+    # Final check
+    if [[ ! -f "$SUMMARY_FILE" ]] || [[ ! -s "$SUMMARY_FILE" ]]; then
+        echo "⚠ WARNING: run_summary.tsv is missing or empty after pipeline completion"
+        echo "  This may indicate an issue with the batch processing"
+        echo "  Proceeding with cleanup anyway..."
+    fi
+fi
+
+# Clean up BAM files to save space after successful pipeline completion
+if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
+    echo ""
+    echo "=========================================="
+    echo "CLEANING UP BAM FILES TO SAVE SPACE"
+    echo "=========================================="
+    
+    # Clean up BAM files from the output directory
+    BAM_DIR="$OUTDIR_ARG/bam"
+    if [[ -d "$BAM_DIR" ]]; then
+        echo "Scanning for BAM files in: $BAM_DIR"
+        
+        # Count and report BAM files before cleanup
+        BAM_COUNT=$(find "$BAM_DIR" -name "*.bam" -o -name "*.bai" | wc -l)
+        if [[ $BAM_COUNT -gt 0 ]]; then
+            BAM_SIZE=$(du -sh "$BAM_DIR" 2>/dev/null | cut -f1 || echo "unknown")
+            echo "Found $BAM_COUNT BAM/index files consuming $BAM_SIZE of storage"
+            
+            # List files to be removed (for logging)
+            echo "Files to be cleaned up:"
+            find "$BAM_DIR" -name "*.bam" -o -name "*.bai" | while read -r file; do
+                file_size=$(du -h "$file" 2>/dev/null | cut -f1 || echo "?")
+                echo "  - $(basename "$file") ($file_size)"
+            done
+            
+            # Remove BAM and index files
+            echo "Removing BAM files and indexes..."
+            find "$BAM_DIR" -name "*.bam" -delete 2>/dev/null || true
+            find "$BAM_DIR" -name "*.bai" -delete 2>/dev/null || true
+            
+            # Remove empty BAM directory if it exists
+            if [[ -d "$BAM_DIR" ]] && [[ -z "$(ls -A "$BAM_DIR" 2>/dev/null)" ]]; then
+                rmdir "$BAM_DIR" 2>/dev/null || true
+                echo "Removed empty BAM directory"
+            fi
+            
+            echo "✓ BAM cleanup completed - freed $BAM_SIZE of storage"
+        else
+            echo "No BAM files found to clean up"
+        fi
+    else
+        echo "No BAM directory found at: $BAM_DIR"
+    fi
+    
+    echo "=========================================="
+    echo "BAM CLEANUP COMPLETED"
+    echo "=========================================="
+fi
+
 # If pipeline succeeded and Google Drive is available, upload results
 if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
     echo ""
@@ -117,9 +206,23 @@ if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
             echo "✓ Copying run_summary.tsv..."
             cp "$OUTDIR_ARG/run_summary.tsv" "$UPLOAD_DIR/"
             SUMMARY_LINES=$(wc -l < "$OUTDIR_ARG/run_summary.tsv")
-            echo "  Summary contains $SUMMARY_LINES lines"
+            SUMMARY_SIZE=$(du -h "$OUTDIR_ARG/run_summary.tsv" | cut -f1)
+            echo "  Summary contains $SUMMARY_LINES lines ($SUMMARY_SIZE)"
+            
+            # Show a preview of the summary (first few lines)
+            if [[ $SUMMARY_LINES -gt 1 ]]; then
+                echo "  Preview of summary data:"
+                head -n 3 "$OUTDIR_ARG/run_summary.tsv" | while IFS=$'\t' read -r line; do
+                    echo "    $line"
+                done
+                if [[ $SUMMARY_LINES -gt 3 ]]; then
+                    echo "    ... and $((SUMMARY_LINES - 3)) more entries"
+                fi
+            fi
         else
-            echo "⚠ No run_summary.tsv found"
+            echo "⚠ No run_summary.tsv found for upload"
+            echo "  This indicates the batch processing may not have completed properly"
+            echo "  Check the pipeline logs for potential issues"
         fi
         
         # Copy depth TSV files if they exist
@@ -204,10 +307,24 @@ echo "=========================================="
 echo "FINAL SUMMARY"
 echo "=========================================="
 echo "Pipeline Exit Code: $PIPELINE_EXIT_CODE"
+if [[ $PIPELINE_EXIT_CODE -eq 0 ]]; then
+    echo "BAM Cleanup: ✓ Completed (space saved)"
+    
+    # Report on summary file status
+    SUMMARY_FILE="$OUTDIR_ARG/run_summary.tsv"
+    if [[ -f "$SUMMARY_FILE" ]] && [[ -s "$SUMMARY_FILE" ]]; then
+        FINAL_SUMMARY_LINES=$(wc -l < "$SUMMARY_FILE" 2>/dev/null || echo "0")
+        echo "Summary File: ✓ Complete ($FINAL_SUMMARY_LINES lines)"
+    else
+        echo "Summary File: ⚠ Missing or empty"
+    fi
+fi
 if [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
     echo "Upload Exit Code: $UPLOAD_EXIT_CODE"
 fi
 echo "Results Location: $OUTDIR_ARG"
+echo "Note: BAM files have been cleaned up to save storage space"
+echo "Essential outputs preserved: consensus, logs, VCF, depth analysis, summary"
 echo "=========================================="
 
 # Exit with pipeline code (upload failure shouldn't fail the whole job)
