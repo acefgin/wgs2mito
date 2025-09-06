@@ -390,19 +390,19 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log_debug "Command: fasterq-dump --threads $FASTQ_THREADS --temp $TMPDIR --outdir $FASTQ_DIR --split-files $SRR"
   
   # Create a named pipe for monitoring fasterq-dump output
-  local fasterq_output="$TMPDIR/fasterq_${SRR}.output"
+  fasterq_output="$TMPDIR/fasterq_${SRR}.output"
   mkfifo "$fasterq_output" 2>/dev/null || handle_critical_error "Failed to create monitoring pipe"
   
   # Start fasterq-dump in background with output capture
   fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_output" 2>&1 &
-  local fasterq_pid=$!
+  fasterq_pid=$!
   
   log "fasterq-dump started (PID: $fasterq_pid)"
   
   # Monitor the process and output
-  local fasterq_success=false
-  local last_activity=$(date +%s)
-  local no_activity_threshold=1800  # 30 minutes
+  fasterq_success=false
+  last_activity=$(date +%s)
+  no_activity_threshold=1800  # 30 minutes
   
   {
     while kill -0 "$fasterq_pid" 2>/dev/null; do
@@ -417,8 +417,8 @@ if [[ ! -f "$BAM_SORT" ]]; then
         fi
       else
         # Check if process is hung
-        local current_time=$(date +%s)
-        local inactive_time=$((current_time - last_activity))
+        current_time=$(date +%s)
+        inactive_time=$((current_time - last_activity))
         
         if [[ $inactive_time -gt $no_activity_threshold ]]; then
           log_error "fasterq-dump appears hung (no activity for ${inactive_time}s)"
@@ -431,13 +431,13 @@ if [[ ! -f "$BAM_SORT" ]]; then
         
         # Check temp directory growth as activity indicator
         if [[ -d "$TMPDIR" ]]; then
-          local current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+          current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
           log_debug "Temp directory size: ${current_size}KB (inactive for ${inactive_time}s)"
         fi
       fi
     done
   } &
-  local monitor_pid=$!
+  monitor_pid=$!
   
   # Wait for fasterq-dump to complete
   if wait "$fasterq_pid"; then
@@ -445,7 +445,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
     log "Successfully extracted FASTQ using fasterq-dump"
     log "Skipping compression to reduce CPU load and processing time"
   else
-    local fasterq_exit_code=$?
+    fasterq_exit_code=$?
     log_error "fasterq-dump failed with exit code: $fasterq_exit_code"
   fi
   
@@ -465,20 +465,20 @@ if [[ ! -f "$BAM_SORT" ]]; then
       log "Prefetch successful, now running fasterq-dump with monitoring..."
       
       # Use the same enhanced monitoring for the retry
-      local fasterq_retry_output="$TMPDIR/fasterq_retry_${SRR}.output"
+      fasterq_retry_output="$TMPDIR/fasterq_retry_${SRR}.output"
       mkfifo "$fasterq_retry_output" 2>/dev/null || handle_critical_error "Failed to create retry monitoring pipe"
       
       timeout 7200 fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_retry_output" 2>&1 &
-      local retry_pid=$!
+      retry_pid=$!
       
       # Monitor retry attempt
-      local retry_success=false
+      retry_success=false
       while kill -0 "$retry_pid" 2>/dev/null; do
         if read -t 60 line < "$fasterq_retry_output"; then
           echo "$line" | tee -a "$LOG"
         fi
       done &
-      local retry_monitor_pid=$!
+      retry_monitor_pid=$!
       
       if wait "$retry_pid"; then
         retry_success=true
