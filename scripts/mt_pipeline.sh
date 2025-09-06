@@ -44,6 +44,15 @@ START_TIME=$(date +%s)
 START_TIME_READABLE=$(date +'%F %T')
 
 # ---------- enhanced logging utils ----------------------------------------------------
+# Function to filter out verbose progress output while keeping important messages
+filter_progress_spam() {
+    # Remove lines that are predominantly percentage values
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Keep lines that have actual content beyond just percentages
+    grep -E "." || true
+}
 log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
 log_error() { echo "[$(date +'%F %T')] [$SRR] ERROR: $*" | tee -a "$LOG" >&2; }
 log_warn() { echo "[$(date +'%F %T')] [$SRR] WARN: $*" | tee -a "$LOG" >&2; }
@@ -326,7 +335,9 @@ if [[ ! -f "$BAM_SORT" ]]; then
   PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"100G"}  # Increased to 100G to handle very large files (61GB+)
   
   log_timing "Starting prefetch download"
-  prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
+  # Filter out verbose progress output while keeping important messages
+  prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | \
+    filter_progress_spam | tee -a "$LOG" || true
   log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
@@ -410,11 +421,14 @@ if [[ ! -f "$BAM_SORT" ]]; then
     while kill -0 "$fasterq_pid" 2>/dev/null; do
       # Check for recent output (non-blocking)
       if read -t "$check_interval" line < "$fasterq_output"; then
-        echo "$line" | tee -a "$LOG"
-        
-        # Look for progress indicators
-        if echo "$line" | grep -q "spots read\|written\|progress\|MB"; then
-          log_debug "Progress: $line"
+        # Filter out verbose progress percentages but keep important messages
+        if echo "$line" | filter_progress_spam | grep -q .; then
+          echo "$line" | tee -a "$LOG"
+          
+          # Look for progress indicators (but not percentage spam)
+          if echo "$line" | grep -q "spots read\|written\|progress\|MB\|GB\|reads processed"; then
+            log_debug "Progress: $line"
+          fi
         fi
       fi
       
@@ -515,7 +529,8 @@ if [[ ! -f "$BAM_SORT" ]]; then
     
     # Enhanced two-step approach with better error handling
     log "Attempting prefetch with enhanced monitoring..."
-    if timeout 3600 prefetch --verify no --max-size "$PREFETCH_MAX_SIZE" --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
+    if timeout 3600 prefetch --verify no --max-size "$PREFETCH_MAX_SIZE" --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | \
+       filter_progress_spam | tee -a "$LOG"; then
       log "Prefetch successful, now running fasterq-dump with monitoring..."
       
       # Use the same enhanced monitoring for the retry
@@ -529,7 +544,10 @@ if [[ ! -f "$BAM_SORT" ]]; then
       retry_success=false
       while kill -0 "$retry_pid" 2>/dev/null; do
         if read -t 60 line < "$fasterq_retry_output"; then
-          echo "$line" | tee -a "$LOG"
+          # Filter out verbose progress percentages but keep important messages
+          if echo "$line" | filter_progress_spam | grep -q .; then
+            echo "$line" | tee -a "$LOG"
+          fi
         fi
       done &
       retry_monitor_pid=$!
