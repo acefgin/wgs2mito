@@ -323,7 +323,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   mkdir -p "$SRA_CACHE_DIR" "$FASTQ_DIR"
   
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
-  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"20G"}  # Increased from 20G to handle large files
+  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"100G"}  # Increased to 100G to handle very large files (61GB+)
   
   log_timing "Starting prefetch download"
   prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
@@ -399,40 +399,94 @@ if [[ ! -f "$BAM_SORT" ]]; then
   
   log "fasterq-dump started (PID: $fasterq_pid)"
   
-  # Monitor the process and output
+  # Monitor the process and output with CPU-based activity detection
   fasterq_success=false
-  last_activity=$(date +%s)
-  no_activity_threshold=1800  # 30 minutes
+  last_cpu_check=$(date +%s)
+  last_cpu_time=0
+  cpu_inactive_threshold=3600  # 1 hour of no CPU activity
+  check_interval=60  # Check every minute
   
   {
     while kill -0 "$fasterq_pid" 2>/dev/null; do
-      # Check for recent output
-      if read -t 60 line < "$fasterq_output"; then
+      # Check for recent output (non-blocking)
+      if read -t "$check_interval" line < "$fasterq_output"; then
         echo "$line" | tee -a "$LOG"
-        last_activity=$(date +%s)
         
         # Look for progress indicators
-        if echo "$line" | grep -q "spots read\|written"; then
+        if echo "$line" | grep -q "spots read\|written\|progress\|MB"; then
           log_debug "Progress: $line"
         fi
-      else
-        # Check if process is hung
-        current_time=$(date +%s)
-        inactive_time=$((current_time - last_activity))
-        
-        if [[ $inactive_time -gt $no_activity_threshold ]]; then
-          log_error "fasterq-dump appears hung (no activity for ${inactive_time}s)"
-          log_error "Terminating hung process..."
-          kill -TERM "$fasterq_pid" 2>/dev/null || true
-          sleep 10
-          kill -KILL "$fasterq_pid" 2>/dev/null || true
+      fi
+      
+      # CPU-based activity monitoring
+      current_time=$(date +%s)
+      if [[ $((current_time - last_cpu_check)) -ge $check_interval ]]; then
+        # Get CPU time for the process (user + system time in seconds)
+        if ps -p "$fasterq_pid" -o pid,cputime,pcpu,rss >/dev/null 2>&1; then
+          cpu_info=$(ps -p "$fasterq_pid" -o pid,cputime,pcpu,rss --no-headers 2>/dev/null)
+          if [[ -n "$cpu_info" ]]; then
+            # Extract CPU time (format: MM:SS or HH:MM:SS)
+            cpu_time_str=$(echo "$cpu_info" | awk '{print $2}')
+            pcpu=$(echo "$cpu_info" | awk '{print $3}' | cut -d. -f1)  # CPU percentage
+            rss_kb=$(echo "$cpu_info" | awk '{print $4}')  # Memory in KB
+            
+            # Convert CPU time to seconds for comparison
+            if [[ "$cpu_time_str" =~ ^([0-9]+):([0-9]+):([0-9]+)$ ]]; then
+              # HH:MM:SS format
+              hours=${BASH_REMATCH[1]#0}; [[ -z "$hours" ]] && hours=0
+              minutes=${BASH_REMATCH[2]#0}; [[ -z "$minutes" ]] && minutes=0
+              seconds=${BASH_REMATCH[3]#0}; [[ -z "$seconds" ]] && seconds=0
+              current_cpu_time=$((hours * 3600 + minutes * 60 + seconds))
+            elif [[ "$cpu_time_str" =~ ^([0-9]+):([0-9]+)$ ]]; then
+              # MM:SS format
+              minutes=${BASH_REMATCH[1]#0}; [[ -z "$minutes" ]] && minutes=0
+              seconds=${BASH_REMATCH[2]#0}; [[ -z "$seconds" ]] && seconds=0
+              current_cpu_time=$((minutes * 60 + seconds))
+            else
+              current_cpu_time=0
+            fi
+            
+            # Check if CPU time has increased (process is active)
+            if [[ $current_cpu_time -gt $last_cpu_time ]] || [[ $pcpu -gt 0 ]]; then
+              log_debug "Process active - CPU time: $cpu_time_str, CPU%: $pcpu%, Memory: ${rss_kb}KB"
+              last_cpu_time=$current_cpu_time
+              last_cpu_check=$current_time
+            else
+              # Check how long since last CPU activity
+              inactive_time=$((current_time - last_cpu_check))
+              log_debug "No CPU activity detected - idle for ${inactive_time}s (CPU: $cpu_time_str, Mem: ${rss_kb}KB)"
+              
+              # Also check temp directory growth as secondary indicator
+              if [[ -d "$TMPDIR" ]]; then
+                current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+                if [[ -n "$prev_size" && $current_size -gt $prev_size ]]; then
+                  log_debug "Temp directory growing: ${current_size}KB (was ${prev_size}KB) - process likely active"
+                  last_cpu_check=$current_time  # Reset inactivity timer
+                else
+                  log_debug "Temp directory size: ${current_size}KB (no growth detected)"
+                fi
+                prev_size=$current_size
+              fi
+              
+              # Only terminate if truly hung (no CPU activity AND no disk growth)
+              if [[ $inactive_time -gt $cpu_inactive_threshold ]]; then
+                log_error "fasterq-dump appears truly hung:"
+                log_error "  - No CPU activity for ${inactive_time}s (threshold: ${cpu_inactive_threshold}s)"
+                log_error "  - CPU time stuck at: $cpu_time_str"
+                log_error "  - Memory usage: ${rss_kb}KB"
+                log_error "Terminating hung process..."
+                kill -TERM "$fasterq_pid" 2>/dev/null || true
+                sleep 10
+                kill -KILL "$fasterq_pid" 2>/dev/null || true
+                break
+              fi
+            fi
+          else
+            log_warn "Could not get CPU info for PID $fasterq_pid"
+          fi
+        else
+          log_warn "Process $fasterq_pid no longer exists"
           break
-        fi
-        
-        # Check temp directory growth as activity indicator
-        if [[ -d "$TMPDIR" ]]; then
-          current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
-          log_debug "Temp directory size: ${current_size}KB (inactive for ${inactive_time}s)"
         fi
       fi
     done
@@ -461,7 +515,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
     
     # Enhanced two-step approach with better error handling
     log "Attempting prefetch with enhanced monitoring..."
-    if timeout 3600 prefetch --verify no --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
+    if timeout 3600 prefetch --verify no --max-size "$PREFETCH_MAX_SIZE" --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
       log "Prefetch successful, now running fasterq-dump with monitoring..."
       
       # Use the same enhanced monitoring for the retry
