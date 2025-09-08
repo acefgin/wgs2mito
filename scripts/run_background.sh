@@ -9,6 +9,16 @@
 # Get script directory for relative paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Function to filter out verbose progress output while keeping important messages
+filter_progress_spam() {
+    # Remove lines that are predominantly percentage values
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Keep lines that have actual content beyond just percentages
+    grep -E "." || true
+}
+
 # Source Google Drive upload functions
 if [[ -f "$SCRIPT_DIR/gdrive_upload.sh" ]]; then
     source "$SCRIPT_DIR/gdrive_upload.sh"
@@ -27,29 +37,66 @@ echo "Log file: $LOG_FILE"
 echo "Process will continue even if you close this terminal."
 echo ""
 
-# Extract output directory from arguments for later use
+# Extract output directory and reference file from arguments for later use
 OUTDIR=""
-for arg in "$@"; do
-    if [[ -d "$arg" ]] || [[ "$arg" =~ ^[^-] ]] && [[ "$OUTDIR" == "" ]]; then
-        # This is likely the output directory (third argument typically)
-        if [[ "$arg" != *.txt ]] && [[ "$arg" != *.fasta ]] && [[ "$arg" != *.fa ]]; then
-            OUTDIR="$arg"
-        fi
-    fi
-done
+REF_FILE=""
 
-# If we couldn't determine OUTDIR from args, try to parse them properly
-if [[ -z "$OUTDIR" ]] && [[ $# -ge 3 ]]; then
-    # Arguments are typically: srr_list.txt mt_ref.fasta outdir [options...]
+# Parse arguments to extract reference file and output directory
+# Arguments are typically: srr_list.txt mt_ref.fasta outdir [options...]
+if [[ $# -ge 3 ]]; then
+    REF_FILE="$2"
     OUTDIR="$3"
+else
+    # Fallback parsing for edge cases
+    for arg in "$@"; do
+        if [[ -d "$arg" ]] || [[ "$arg" =~ ^[^-] ]] && [[ "$OUTDIR" == "" ]]; then
+            # This is likely the output directory (third argument typically)
+            if [[ "$arg" != *.txt ]] && [[ "$arg" != *.fasta ]] && [[ "$arg" != *.fa ]]; then
+                OUTDIR="$arg"
+            fi
+        elif [[ "$arg" == *.fasta ]] || [[ "$arg" == *.fa ]]; then
+            # This is likely the reference file
+            REF_FILE="$arg"
+        fi
+    done
+fi
+
+# Extract reference name for folder organization
+REF_NAME="unknown"
+if [[ -n "$REF_FILE" ]]; then
+    # Extract basename and try to get subspecies name
+    REF_BASENAME=$(basename "$REF_FILE")
+    
+    # Try to extract subspecies name from patterns like "NC_XXXXXX.X M.m.subspecies.fasta"
+    if [[ "$REF_BASENAME" =~ M\.m\.([a-zA-Z]+) ]]; then
+        REF_NAME="M.m.${BASH_REMATCH[1]}"
+    elif [[ "$REF_BASENAME" =~ ([a-zA-Z]+)\.fasta$ ]]; then
+        # Fallback: use the part before .fasta
+        REF_NAME="${BASH_REMATCH[1]}"
+    else
+        # Last resort: use the full basename without extension
+        REF_NAME="${REF_BASENAME%.*}"
+    fi
 fi
 
 echo "Detected output directory: $OUTDIR"
+echo "Detected reference file: $REF_FILE"
+echo "Extracted reference name: $REF_NAME"
 
 # Create a wrapper script that will handle the upload after completion
 WRAPPER_SCRIPT="/tmp/mt_pipeline_wrapper_${TIMESTAMP}.sh"
 cat > "$WRAPPER_SCRIPT" << 'EOF'
 #!/bin/bash
+
+# Function to filter out verbose progress output while keeping important messages
+filter_progress_spam() {
+    # Remove lines that are predominantly percentage values
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Keep lines that have actual content beyond just percentages
+    grep -E "." || true
+}
 
 # Store the arguments and script directory
 SCRIPT_DIR="$1"
@@ -58,13 +105,15 @@ OUTDIR_ARG="$1"
 shift
 GDRIVE_AVAILABLE="$1"
 shift
+REF_NAME_ARG="$1"
+shift
 
 # Run the main pipeline
 echo "=========================================="
 echo "STARTING MITOCHONDRIAL PIPELINE"
 echo "=========================================="
-"$SCRIPT_DIR/run_mt_batch.sh" "$@"
-PIPELINE_EXIT_CODE=$?
+"$SCRIPT_DIR/run_mt_batch.sh" "$@" | filter_progress_spam
+PIPELINE_EXIT_CODE=${PIPESTATUS[0]}
 
 echo ""
 echo "=========================================="
@@ -127,13 +176,15 @@ if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
         export GDRIVE_PARENT_FOLDER="1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
         export GDRIVE_SHARED_DRIVE="true"
         
-        # Create upload directory structure
-        UPLOAD_DIR="/tmp/mt_pipeline_upload_$(date +%Y%m%d_%H%M%S)"
+        # Create upload directory structure organized by reference name
+        UPLOAD_BASE_DIR="/tmp/mt_pipeline_upload_$(date +%Y%m%d_%H%M%S)"
+        UPLOAD_DIR="$UPLOAD_BASE_DIR/$REF_NAME_ARG"
         mkdir -p "$UPLOAD_DIR"
         
         echo "Preparing files for upload..."
         echo "Source directory: $OUTDIR_ARG"
         echo "Upload staging directory: $UPLOAD_DIR"
+        echo "Reference-specific folder: $REF_NAME_ARG"
         
         # Copy consensus folder if it exists
         if [[ -d "$OUTDIR_ARG/consensus" ]] && [[ -n "$(ls -A "$OUTDIR_ARG/consensus" 2>/dev/null)" ]]; then
@@ -213,11 +264,12 @@ if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
         if [[ $UPLOAD_COUNT -gt 0 ]]; then
             echo ""
             echo "Uploading $UPLOAD_COUNT files to Google Drive..."
+            echo "Upload structure: $REF_NAME_ARG/ containing logs/, vcf/, consensus/ folders"
             
-            # Use the upload function (modified to work with our structure)
+            # Use the upload function (upload the base directory to maintain folder structure)
             if [[ -x "$GDRIVE_SCRIPT_PATH" ]]; then
-                echo "Executing: $GDRIVE_SCRIPT_PATH $UPLOAD_DIR --parent $GDRIVE_PARENT_FOLDER --shared-drive"
-                "$GDRIVE_SCRIPT_PATH" "$UPLOAD_DIR" --parent "$GDRIVE_PARENT_FOLDER" --shared-drive
+                echo "Executing: $GDRIVE_SCRIPT_PATH $UPLOAD_BASE_DIR --parent $GDRIVE_PARENT_FOLDER --shared-drive"
+                "$GDRIVE_SCRIPT_PATH" "$UPLOAD_BASE_DIR" --parent "$GDRIVE_PARENT_FOLDER" --shared-drive
                 UPLOAD_EXIT_CODE=$?
                 
                 if [[ $UPLOAD_EXIT_CODE -eq 0 ]]; then
@@ -236,7 +288,7 @@ if [[ $PIPELINE_EXIT_CODE -eq 0 ]] && [[ "$GDRIVE_AVAILABLE" != "false" ]]; then
         
         # Cleanup staging directory
         echo "Cleaning up staging directory..."
-        rm -rf "$UPLOAD_DIR"
+        rm -rf "$UPLOAD_BASE_DIR"
         
     else
         echo "✗ Could not source gdrive_upload.sh functions"
@@ -304,7 +356,7 @@ chmod +x "$WRAPPER_SCRIPT"
 
 # Run with nohup and comprehensive logging
 echo "Running pipeline with Google Drive upload integration..."
-nohup bash "$WRAPPER_SCRIPT" "$SCRIPT_DIR" "$OUTDIR" "${GDRIVE_AVAILABLE:-true}" "$@" > "$LOG_FILE" 2>&1 &
+nohup bash "$WRAPPER_SCRIPT" "$SCRIPT_DIR" "$OUTDIR" "${GDRIVE_AVAILABLE:-true}" "$REF_NAME" "$@" > "$LOG_FILE" 2>&1 &
 
 # Get the process ID
 PID=$!
