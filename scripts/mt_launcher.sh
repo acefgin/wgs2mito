@@ -15,6 +15,8 @@ filter_progress_spam() {
     grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
     grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
     grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Remove minimap2 progress lines like "[M::worker_pipeline::X.XXX*X.XX] mapped 500000 sequences"
+    grep -v -E "^\[M::worker_pipeline::[0-9]+\.[0-9]+\*[0-9]+\.[0-9]+\] mapped [0-9]+ sequences$" | \
     # Keep lines that have actual content beyond just percentages
     grep -E "." || true
 }
@@ -94,6 +96,8 @@ filter_progress_spam() {
     grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
     grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
     grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Remove minimap2 progress lines like "[M::worker_pipeline::X.XXX*X.XX] mapped 500000 sequences"
+    grep -v -E "^\[M::worker_pipeline::[0-9]+\.[0-9]+\*[0-9]+\.[0-9]+\] mapped [0-9]+ sequences$" | \
     # Keep lines that have actual content beyond just percentages
     grep -E "." || true
 }
