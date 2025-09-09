@@ -1,137 +1,262 @@
-# Deployment Directory
+# MT Pipeline - Container Deployment
 
-This directory contains all deployment-related files for the AWS-optimized mitochondrial sequence extraction pipeline with both alignment-free and alignment-based processing modes, organized into logical subdirectories for easy navigation and management.
+## 🎯 Validated Pipeline for Container Deployment
+
+This directory contains a **streamlined version** of the mitochondrial sequence extraction pipeline based on the **validated** `run_background.sh` approach, optimized for subspecies-specific processing.
+
+## 🚀 Quick Start
+
+### 1. Build Container
+```bash
+cd deployment/
+docker build -t mito-pipeline .
+```
+
+### 2. Load Convenient Aliases
+```bash
+source docker/mito-aliases.sh
+```
+
+### 3. Process Your Data
+```bash
+# Default processing
+mito-run
+
+# Custom file
+mito-run-file srrs.txt
+
+# Subspecies-specific processing
+mito-run-mus                    # M.m.musculus (laboratory mouse)
+mito-run-cas cas_list.txt       # M.m.castaneus (Southeast Asian)
+mito-run-dom domesticus.txt     # M.m.domesticus (Western European)
+```
+
+## 🧬 Subspecies Support
+
+The pipeline includes subspecies-specific references for accurate processing:
+
+| Command | Reference | Subspecies | Description |
+|---------|-----------|------------|-------------|
+| `mito-run-mus` | NC_010339.1 | M.m.musculus | Laboratory mouse |
+| `mito-run-cas` | NC_012387.1 | M.m.castaneus | Southeast Asian house mouse |
+| `mito-run-dom` | NC_006914.1 | M.m.domesticus | Western European house mouse |
 
 ## 📁 Directory Structure
 
 ```
 deployment/
-├── docker/                     # Docker containerization files
-│   ├── Dockerfile             # Multi-stage container definition
-│   ├── environment.yml        # Conda environment specification
-│   ├── docker-compose.yml     # Local/development deployment
-│   └── docker-compose.aws.yml # AWS ECS/Fargate deployment
-│
-├── aws/                        # AWS service configurations
-│   ├── aws-ecs-task-definition.json    # ECS Fargate task definition
-│   └── aws-batch-job-definition.json   # AWS Batch job definition
-│
-├── scripts/                    # Deployment and container scripts
-│   ├── seqGet_aws.sh          # AWS-optimized pipeline script (alignment-free + alignment modes)
-│   ├── upload_to_gdrive.sh    # Standalone Google Drive upload script
-│   ├── utilities/             # Utility scripts
-│   │   ├── setup_aws_environment.sh # EC2 environment setup
-│   │   ├── container_entrypoint.sh # Docker container entrypoint
-│   │   ├── monitor_container.sh    # Container monitoring
-│   │   ├── benchmark_container.sh  # Container performance testing
-│   │   ├── cleanup_uploaded_fasta.sh # FASTA cleanup utility
-│   │   ├── storage_optimization.sh # Storage optimization
-│   │   ├── test_alignment_mode.sh  # Alignment mode testing
-│   │   ├── test_gdrive_integration.sh # Google Drive integration testing
-│   │   ├── gdrive_config_example.sh # Google Drive config example
-│   │   └── drive_upload_user_device_oauth.py # OAuth helper for Google Drive
-│   └── deploy-scripts/         # Build and deployment utilities
-│       └── build-and-push.sh  # ECR build and push automation
-│
-└── docs/                       # Deployment documentation
-    ├── AWS_DEPLOYMENT_GUIDE.md        # AWS deployment guide
-    ├── AWS_PERFORMANCE_MONITORING.md  # Performance monitoring
-    ├── AWS_COST_OPTIMIZATION.md       # Cost optimization strategies
-    ├── DOCKER_DEPLOYMENT_GUIDE.md     # Docker containerization guide
-    └── google_drive_upload.md         # Google Drive upload documentation
+├── docker/
+│   ├── Dockerfile              # Streamlined container
+│   ├── docker-compose.yml      # Simple deployment config
+│   ├── mito-aliases.sh         # Convenient aliases
+│   ├── environment.yml         # Conda dependencies
+│   └── README.md               # Docker-specific docs
+├── scripts/
+│   ├── seqGet_aws.sh           # Main container pipeline
+│   ├── mt_pipeline.sh          # Core processing (validated)
+│   ├── mt_batch.sh             # Parallel batching (validated)
+│   └── upload_to_gdrive.sh     # Google Drive upload
+├── reference/
+│   ├── reference_mt.fasta      # Default reference
+│   ├── NC_010339.1 M.m.musculus.fasta    # Musculus subspecies
+│   ├── NC_012387.1 M.m.castaneus.fasta   # Castaneus subspecies
+│   └── NC_006914.1 M.m.domesticus.fasta  # Domesticus subspecies
+└── README.md                   # This file
 ```
 
-## 🚀 Quick Start
+## 💾 Storage Configuration
 
-### Docker Development
+All data is optimized for `/mnt/data` high-speed storage:
+
+- **Input data**: `$(pwd)/data/` → `/pipeline/data/` (read-only)
+- **Results**: `/mnt/data/mt_results/` (persistent)
+- **Cache & temp**: `/mnt/data/` (high-performance NVMe)
+
+## 🎯 Available Commands
+
+### Processing Commands
+- **`mito-run`** - Default run with /mnt/data mounting
+- **`mito-run-file FILE`** - Run with custom input file
+- **`mito-run-mus [FILE]`** - M.m.musculus subspecies
+- **`mito-run-cas [FILE]`** - M.m.castaneus subspecies  
+- **`mito-run-dom [FILE]`** - M.m.domesticus subspecies
+
+### Monitoring Commands
+- **`mito-logs`** - Show logs from last container
+- **`mito-status`** - Show running containers
+- **`mito-stop`** - Stop all mito containers
+
+### Results Commands
+- **`mito-results`** - List results directory (`/mnt/data/mt_results/`)
+- **`mito-consensus`** - List consensus FASTA files
+
+### Build Commands
+- **`mito-build`** - Build container
+
+## 🔧 Manual Usage (Without Aliases)
+
+### Basic Processing
 ```bash
-cd deployment/docker
-docker build -t mito-pipeline-aws .
-docker compose up
+# Build container
+docker build -t mito-pipeline .
+
+# Run with default reference
+docker run -d \
+  -v /mnt/data:/mnt/data:rw \
+  -v $(pwd)/data:/pipeline/data:ro \
+  -v /mnt/data/mt_results:/pipeline/results:rw \
+  mito-pipeline \
+  /pipeline/scripts/seqGet_aws.sh /pipeline/data/accessions.txt --background
+
+# Run with subspecies reference
+docker run -d \
+  -v /mnt/data:/mnt/data:rw \
+  -v $(pwd)/data:/pipeline/data:ro \
+  -v /mnt/data/mt_results:/pipeline/results:rw \
+  mito-pipeline \
+  /pipeline/scripts/seqGet_aws.sh /pipeline/data/srrs.txt "/pipeline/reference/NC_010339.1 M.m.musculus.fasta" --background
 ```
 
-### AWS Deployment
+### Docker Compose
 ```bash
-cd deployment
-./scripts/deploy-scripts/build-and-push.sh
-aws ecs register-task-definition --cli-input-json file://aws/aws-ecs-task-definition.json
+# Standard processing
+docker-compose run --rm mito-pipeline accessions.txt
+
+# High performance mode
+docker-compose run --rm mito-pipeline-batch accessions.txt
+
+# Conservative mode (low resources)
+docker-compose run --rm mito-pipeline-conservative accessions.txt
 ```
 
-### Processing Modes
+## 📊 Results Structure
+
+All results are stored in `/mnt/data/mt_results/`:
+
+```
+/mnt/data/mt_results/
+├── consensus/              # Final consensus FASTA files
+├── vcf/                    # Variant calling files
+├── logs/                   # Processing logs
+├── *.depth.tsv            # Depth analysis files
+└── run_summary.tsv        # Batch processing summary
+```
+
+## ⚙️ Environment Variables
+
 ```bash
-# Default alignment mode (adaptive, subspecies-aware)
-./scripts/seqGet_aws.sh data/accession_lst.txt
+# Processing configuration (defaults are optimal)
+PARALLEL_JOBS=2             # Number of parallel jobs
+THREADS_PER_JOB=4           # Threads per job
 
-# Legacy alignment-free mode (fastest)
-ENABLE_ALIGNMENT_MODE=false ./scripts/seqGet_aws.sh data/accession_lst.txt
-
-# Specific subspecies processing
-SUBSPECIES_REF=castaneus ./scripts/seqGet_aws.sh data/cas_accession_lst.txt
+# Optional Google Drive upload
+ENABLE_GDRIVE=true          # Enable upload
+AUTO_UPLOAD=true            # Auto-upload without prompting
 ```
 
-### Google Drive Upload
+## 🎯 Core Features
+
+- ✅ **Subspecies-specific processing** with accurate references
+- ✅ **Background processing** with comprehensive logging
+- ✅ **High-performance storage** optimized for `/mnt/data` NVMe
+- ✅ **BAM cleanup** to save storage space
+- ✅ **Google Drive upload** (optional)
+- ✅ **Parallel batch processing** with GNU parallel
+- ✅ **Container-optimized** paths and configuration
+
+## 💡 Usage Examples
+
+### Basic Workflow
 ```bash
-# Integrated with main pipeline (prompted at completion)
-./scripts/seqGet_aws.sh data/accession_lst.txt
+# 1. Load aliases
+source docker/mito-aliases.sh
 
-# Standalone upload from previous results
-./scripts/upload_to_gdrive.sh /path/to/mito_fasta
+# 2. Build container
+mito-build
 
-# Automated upload (no prompts)
-export AUTO_UPLOAD_GDRIVE=true
-./scripts/seqGet_aws.sh data/accession_lst.txt
+# 3. Prepare data
+mkdir -p data
+echo -e "SRR123456\nSRR789012" > data/my_srrs.txt
+
+# 4. Process data
+mito-run-file my_srrs.txt
+
+# 5. Monitor progress
+mito-logs
+mito-status
+
+# 6. Check results
+mito-results
+mito-consensus
 ```
 
-### EC2 Setup
+### Subspecies-Specific Processing
 ```bash
-cd deployment/scripts
-./setup_aws_environment.sh
+# Process with M.m.musculus reference
+mito-run-mus musculus_srrs.txt
+
+# Process with M.m.castaneus reference  
+mito-run-cas castaneus_srrs.txt
+
+# Process with M.m.domesticus reference
+mito-run-dom domesticus_srrs.txt
 ```
 
-## 📚 Documentation
-
-- **[AWS Deployment Guide](docs/AWS_DEPLOYMENT_GUIDE.md)** - Complete AWS deployment instructions
-- **[Docker Deployment Guide](docs/DOCKER_DEPLOYMENT_GUIDE.md)** - Container deployment and management
-- **[Performance Monitoring](docs/AWS_PERFORMANCE_MONITORING.md)** - Monitoring and optimization
-- **[Cost Optimization](docs/AWS_COST_OPTIMIZATION.md)** - Cost reduction strategies
-
-## 🔧 Key Components
-
-### Container Images
-- **Base**: Micromamba with bioinformatics tools
-- **Size**: ~2GB optimized multi-stage build
-- **Registry**: AWS ECR compatible
-
-### AWS Services
-- **ECS Fargate**: Managed container orchestration
-- **AWS Batch**: Large-scale parallel processing
-- **CloudWatch**: Monitoring and logging
-- **EFS**: Shared storage for data and results
-
-### Deployment Options
-- **Local Development**: Docker Compose
-- **Production**: AWS ECS with auto-scaling
-- **Batch Processing**: AWS Batch with Spot instances
-- **Distributed**: Multi-container worker setup
-
-## 🎯 Usage Examples
-
-### Build and Test Container
+### Results Access
 ```bash
-cd deployment/
-docker build -t mito-pipeline-aws -f docker/Dockerfile .
-docker run --rm mito-pipeline-aws benchmark
+# View all results
+ls -la /mnt/data/mt_results/
+
+# Find consensus files
+find /mnt/data/mt_results/consensus/ -name "*.fasta"
+
+# Check processing summary
+cat /mnt/data/mt_results/run_summary.tsv
 ```
 
-### Deploy to AWS
+## 🔍 Key Advantages
+
+### Performance
+- **Single high-speed storage**: All operations on `/mnt/data` NVMe
+- **Optimized I/O**: No cross-filesystem copies
+- **Parallel processing**: Efficient resource utilization
+
+### Simplicity
+- **5 core commands**: Cover all processing scenarios
+- **Clear subspecies support**: Direct reference mapping
+- **Intuitive aliases**: Easy to remember and use
+
+### Reliability
+- **Validated components**: Based on proven `run_background.sh` pipeline
+- **Simple architecture**: Fewer moving parts, fewer failures
+- **Comprehensive logging**: Easy troubleshooting
+
+## 🛠️ Troubleshooting
+
+### Check Container Status
 ```bash
-cd deployment
-./scripts/deploy-scripts/build-and-push.sh --tag v1.0.0
+mito-status                 # Show running containers
+docker ps | grep mito      # Alternative check
 ```
 
-### Monitor Performance
+### View Logs
 ```bash
-docker exec -it container_name /pipeline/scripts/monitor_container.sh
+mito-logs                   # Latest container logs
+docker logs -f CONTAINER_ID # Specific container
 ```
 
-For detailed instructions, see the documentation in the `docs/` directory.
+### Access Results
+```bash
+mito-results                # List results directory
+ls -la /mnt/data/mt_results/ # Direct access
+```
+
+### Clean Up
+```bash
+mito-stop                   # Stop all containers
+docker system prune         # Clean up stopped containers
+```
+
+---
+
+**This streamlined pipeline provides subspecies-specific mitochondrial sequence extraction with optimal performance and simplicity.**
