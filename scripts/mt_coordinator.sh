@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mt_batch.sh — safe parallel runner for mt_pipeline.sh with enhanced debugging
+# mt_coordinator.sh — safe parallel runner for mt_processor.sh with enhanced debugging
 # Usage:
-#   bash mt_batch.sh <srr_list.txt> <mt_ref.fasta> <outdir> [--threads N] [--jobs P] [--resume] [--dry-run] [--debug]
+#   bash mt_coordinator.sh <srr_list.txt> <mt_ref.fasta> <outdir> [--threads N] [--jobs P] [--resume] [--dry-run] [--debug]
 
 # Load process monitoring utilities
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,9 +59,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PIPELINE="${SCRIPT_DIR}/mt_pipeline.sh"
+PIPELINE="${SCRIPT_DIR}/mt_processor.sh"
 if [[ ! -x "$PIPELINE" ]]; then
-  echo "ERROR: mt_pipeline.sh not found or not executable at: $PIPELINE" >&2
+  echo "ERROR: mt_processor.sh not found or not executable at: $PIPELINE" >&2
   exit 1
 fi
 
@@ -184,7 +184,7 @@ run_one() {
   
   # Register process for monitoring
   if [[ "$MONITORING_AVAILABLE" == "true" ]]; then
-    register_process "$SRR" "$$" "mt_pipeline.sh" "$LOG"
+    register_process "$SRR" "$$" "mt_processor.sh" "$LOG"
   fi
   
   # Enhanced process execution with monitoring
@@ -417,7 +417,7 @@ cleanup_nvme() {
       log_info "Cleaning up local NVMe temporary directory ($nvme_size): $LOCAL_NVME"
       
       # Check for any running processes first
-      local running_jobs=$(pgrep -f "mt_pipeline.sh\|fasterq-dump\|minimap2" 2>/dev/null | wc -l || echo "0")
+      local running_jobs=$(pgrep -f "mt_processor.sh\|fasterq-dump\|minimap2" 2>/dev/null | wc -l || echo "0")
       if [[ $running_jobs -gt 0 ]]; then
         log_warn "Warning: $running_jobs processes still running - cleanup may be unsafe"
         if [[ "$DEBUG" != "1" ]]; then

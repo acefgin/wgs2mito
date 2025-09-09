@@ -1,0 +1,128 @@
+# Example AWS MT Pipeline Configuration
+# Copy this file to config.yaml and customize for your setup
+
+# AWS Configuration - Update with your values
+aws_region: us-east-1
+instance_type: m7gd.2xlarge
+key_pair: mito_pipeline                    # Your EC2 key pair name
+security_group: sg-0c7bb0118b487cb09      # Your security group ID
+subnet_id: null                           # Use default VPC subnet
+availability_zone: us1-az2                # Match your launch template
+
+# Launch Templates - Update with your template IDs
+launch_templates:
+  arm_mito_pipeline: lt-0848abb6db22eebe3  # Your existing template ID
+
+# Pipeline Configuration
+pipeline:
+  # Basic parallelization (adjust based on your needs)
+  parallel_jobs: 2          # 2 samples processed simultaneously
+  threads_per_job: 4        # 4 CPU threads per sample (total: 8 threads)
+  
+  # Auto-scaling (recommended for varying workload sizes)
+  auto_scale_jobs: true
+  small_batch_threshold: 10 # < 10 samples: use fewer jobs, more threads
+  large_batch_threshold: 50 # > 50 samples: use more jobs, fewer threads
+  
+  # Google Drive integration (optional)
+  enable_gdrive: true
+  auto_upload_gdrive: true
+  gdrive_parent_folder: "1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"
+  gdrive_shared_drive: true
+  
+  # Storage optimization
+  cleanup_bams: true        # Remove BAM files after processing (saves space)
+  keep_fastq: false         # Remove FASTQ files after alignment
+  compress_logs: true       # Compress log files
+
+# Storage Configuration
+storage:
+  s3_bucket: null           # Optional: set to your S3 bucket name for file transfer
+  ebs_volume_size: 100      # GB - additional EBS storage if needed
+  use_instance_store: true  # Use high-speed NVMe instance storage
+  data_path: /mnt/data      # Mount point for high-speed storage
+
+# Reference Files Configuration (using root reference directory)
+references:
+  default: ../reference/reference_mt.fasta
+  
+  # Subspecies-specific references
+  musculus:
+    file: ../reference/NC_010339.1 M.m.musculus.fasta
+    description: "Laboratory mouse (M.m.musculus)"
+    
+  castaneus:
+    file: ../reference/NC_012387.1 M.m.castaneus.fasta
+    description: "Southeast Asian house mouse (M.m.castaneus)"
+    
+  domesticus:
+    file: ../reference/NC_006914.1 M.m.domesticus.fasta
+    description: "Western European house mouse (M.m.domesticus)"
+
+# Monitoring Configuration
+monitoring:
+  check_interval: 300       # seconds - how often to check status
+  max_runtime: 14400        # seconds - 4 hours max runtime
+  auto_terminate: true      # Terminate instance when pipeline completes
+  send_notifications: false # Email notifications (requires SES setup)
+
+# Presets for different use cases
+presets:
+  # Small test run (1-10 samples) - Use fewer jobs, more threads per job
+  test:
+    parallel_jobs: 1
+    threads_per_job: 6
+    max_runtime: 3600       # 1 hour
+    
+  # Medium batch (10-50 samples) - Balanced configuration
+  medium:
+    parallel_jobs: 2
+    threads_per_job: 4
+    max_runtime: 7200       # 2 hours
+    
+  # Large batch (50+ samples) - More jobs, fewer threads per job
+  large:
+    parallel_jobs: 4
+    threads_per_job: 2
+    max_runtime: 14400      # 4 hours
+    
+  # High-throughput (100+ samples) - Maximum parallelization
+  throughput:
+    parallel_jobs: 6
+    threads_per_job: 1
+    max_runtime: 21600      # 6 hours
+    instance_type: m7gd.4xlarge  # Larger instance for high throughput
+
+# Instance Management
+instance_management:
+  auto_start_pipeline: true     # Start pipeline automatically on launch
+  setup_timeout: 1800          # 30 minutes for instance setup
+  pipeline_timeout: 14400      # 4 hours for pipeline execution
+  
+  # Instance tagging
+  tags:
+    Project: MT-Pipeline
+    Environment: Production
+    Owner: "{{ user }}"
+    CostCenter: Research
+
+# Example SRR Lists for Testing
+sample_srr_lists:
+  # Small test set (quick validation)
+  test_small:
+    - DRR271603
+    - DRR271604
+    
+  # Medium test set
+  test_medium:
+    - DRR271603
+    - DRR271604
+    - DRR271605
+    - DRR271606
+    
+  # Castaneus samples (example subspecies batch)
+  castaneus_batch:
+    - DRR271583
+    - DRR271584
+    - DRR271585
+    - DRR271586

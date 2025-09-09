@@ -17,7 +17,7 @@ curl --version && jq --version
 ### Pipeline Setup
 ```bash
 # Ensure scripts are executable
-chmod +x scripts/run_background.sh
+chmod +x scripts/mt_launcher.sh
 chmod +x scripts/gdrive_upload.sh
 ```
 
@@ -122,10 +122,10 @@ rm -rf test_dir
 
 ## 🎯 Pipeline Integration
 
-### Automatic Upload (run_background.sh)
+### Automatic Upload (mt_launcher.sh)
 ```bash
 # Background processing with auto-upload
-./scripts/run_background.sh srrs.txt reference/reference_mt.fasta /mnt/data/results/
+./scripts/mt_launcher.sh srrs.txt reference/reference_mt.fasta /mnt/data/results/
 
 # Automatically uploads after successful completion:
 # - consensus/ folder
@@ -216,7 +216,7 @@ chmod +x scripts/gdrive_upload.sh
 ├── client_secret.json          # OAuth credentials (600 permissions)
 ├── token.json                  # Auth token (auto-generated, 600 permissions)
 ├── scripts/
-│   ├── run_background.sh       # Auto-upload integration
+│   ├── mt_launcher.sh          # Auto-upload integration
 │   └── gdrive_upload.sh        # Upload functionality
 └── deployment/
     └── scripts/
@@ -281,7 +281,7 @@ mito-run-mus                    # Results auto-uploaded
 ### Direct Script Usage  
 ```bash
 cd scripts/
-./run_background.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+./scripts/mt_launcher.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
 # Results automatically uploaded upon completion
 ```
 

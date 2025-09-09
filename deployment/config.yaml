@@ -1,0 +1,156 @@
+# AWS MT Pipeline Configuration
+# =============================
+
+# AWS Configuration
+aws_region: us-east-1
+instance_type: m7gd.2xlarge  # 8 vCPUs, 32GB RAM, 1x 474GB NVMe SSD
+key_pair: mito_pipeline
+security_group: sg-0c7bb0118b487cb09
+subnet_id: null  # Use default VPC subnet
+availability_zone: us1-az2  # Matches the launch template
+
+# Launch Templates
+# These should match your existing EC2 launch templates
+launch_templates:
+  arm_mito_pipeline: lt-0848abb6db22eebe3  # Your existing template
+  
+# Pipeline Configuration
+pipeline:
+  # Parallel processing settings
+  parallel_jobs: 2          # Number of samples to process simultaneously
+  threads_per_job: 4        # CPU threads per sample (2*4 = 8 total threads)
+  
+  # Auto-scaling based on workload size
+  auto_scale_jobs: true     # Automatically adjust jobs/threads based on sample count
+  small_batch_threshold: 10 # Samples - use fewer jobs, more threads
+  large_batch_threshold: 50 # Samples - use more jobs, fewer threads per job
+  
+  # Google Drive integration
+  enable_gdrive: true       # Enable Google Drive upload
+  auto_upload_gdrive: true  # Upload automatically without prompting
+  gdrive_parent_folder: "1ei-1UNkqdH_7kceDW2oSlf8r5lZKM6E5"  # Your shared drive folder
+  gdrive_shared_drive: true
+  
+  # Storage and cleanup
+  cleanup_bams: true        # Remove BAM files after processing to save space
+  keep_fastq: false         # Remove FASTQ files after alignment
+  compress_logs: true       # Compress log files
+
+# Storage Configuration
+storage:
+  s3_bucket: null           # Optional S3 bucket for file transfer (set to your bucket name)
+  ebs_volume_size: 100      # GB - additional EBS storage if needed
+  use_instance_store: true  # Use high-speed NVMe instance storage
+  data_path: /mnt/data      # Mount point for high-speed storage
+  
+# Reference Files Configuration (using root reference directory)
+references:
+  # Default reference (generic)
+  default: ../reference/reference_mt.fasta
+  
+  # Subspecies-specific references [[memory:6749917]]
+  musculus:
+    file: ../reference/NC_010339.1 M.m.musculus.fasta
+    description: "Laboratory mouse (M.m.musculus)"
+    accession: NC_010339.1
+    
+  castaneus:
+    file: ../reference/NC_012387.1 M.m.castaneus.fasta  
+    description: "Southeast Asian house mouse (M.m.castaneus)"
+    accession: NC_012387.1
+    
+  domesticus:
+    file: ../reference/NC_006914.1 M.m.domesticus.fasta
+    description: "Western European house mouse (M.m.domesticus)" 
+    accession: NC_006914.1
+
+# Monitoring and Management
+monitoring:
+  check_interval: 300       # seconds - how often to check instance status
+  max_runtime: 14400        # seconds - 4 hours maximum runtime
+  auto_terminate: true      # Automatically terminate instance when pipeline completes
+  send_notifications: false # Email notifications (requires SES setup)
+  
+# Instance Management
+instance_management:
+  auto_start_pipeline: true     # Start pipeline automatically on instance launch
+  setup_timeout: 1800          # seconds - max time for instance setup
+  pipeline_timeout: 14400      # seconds - max time for pipeline execution
+  
+  # Instance tagging
+  tags:
+    Project: MT-Pipeline
+    Environment: Production
+    Owner: "{{ user }}"
+    CostCenter: Research
+    
+# Advanced Options
+advanced:
+  # Custom user data script additions
+  additional_packages:
+    - htop
+    - tmux
+    - tree
+    - ncdu
+    
+  # Environment variables to set
+  environment_variables:
+    PYTHONUNBUFFERED: "1"
+    TMPDIR: /mnt/data/tmp
+    
+  # Custom initialization commands
+  init_commands:
+    - "mkdir -p /mnt/data/tmp"
+    - "chmod 1777 /mnt/data/tmp"
+    - "echo 'export TMPDIR=/mnt/data/tmp' >> /home/pipeline/.bashrc"
+
+# Presets for different use cases
+presets:
+  # Small test run (1-10 samples)
+  test:
+    parallel_jobs: 1
+    threads_per_job: 6
+    max_runtime: 3600  # 1 hour
+    
+  # Medium batch (10-50 samples)  
+  medium:
+    parallel_jobs: 2
+    threads_per_job: 4
+    max_runtime: 7200  # 2 hours
+    
+  # Large batch (50+ samples)
+  large:
+    parallel_jobs: 4
+    threads_per_job: 2
+    max_runtime: 14400  # 4 hours
+    
+  # High-throughput (100+ samples)
+  throughput:
+    parallel_jobs: 6
+    threads_per_job: 1
+    max_runtime: 21600  # 6 hours
+    instance_type: m7gd.4xlarge  # Larger instance
+
+# Sample SRR Lists (for testing)
+sample_srr_lists:
+  test_small:
+    - DRR271603
+    - DRR271604
+    
+  test_medium:
+    - DRR271603
+    - DRR271604  
+    - DRR271605
+    - DRR271606
+    
+  castaneus_batch:
+    - DRR271583
+    - DRR271584
+    - DRR271585
+    - DRR271586
+    - DRR271587
+    - DRR271589
+    - DRR271590
+    - DRR271591
+    - DRR271593
+    - DRR271594

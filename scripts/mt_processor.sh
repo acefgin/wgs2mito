@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mt_pipeline.sh (with data-access alignment check)
+# mt_processor.sh (with data-access alignment check)
 # Usage:
-#   bash mt_pipeline.sh SRR123456 "/path/to/mt_ref.fasta" /path/to/outdir [threads]
+#   bash mt_processor.sh SRR123456 "/path/to/mt_ref.fasta" /path/to/outdir [threads]
 #
 # Outputs:
 #   outdir/bam/${SRR}.mt.sorted.bam(.bai)

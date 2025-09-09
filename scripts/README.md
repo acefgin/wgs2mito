@@ -1,159 +1,146 @@
-# Scripts Directory - Essential Files Only
+# MT Pipeline Scripts
 
-## 🎯 **Clean, Essential Scripts**
+## 🎯 **Core Pipeline Components**
 
-This directory now contains only the **essential, validated components** for mitochondrial sequence processing. All unnecessary bloat has been removed.
+Essential scripts for mitochondrial sequence processing from SRA data to consensus sequences.
 
-### ✅ **Files Included (7 total)**
+## 📋 **Main Scripts**
 
-## 📋 **Core Validated Pipeline**
+### **`mt_launcher.sh`**
+Main entry point wrapper with logging and cleanup
+- **Usage**: `./mt_launcher.sh srr_list.txt reference.fasta output_dir`
+- **Features**: Background processing, comprehensive logging, BAM cleanup, Google Drive upload
+- **Calls**: `mt_setup.sh` for environment setup and execution
+- **Best for**: Production runs, automated deployment, complete pipeline execution
 
-### **`run_background.sh`** (370 lines)
-- **Purpose**: Background execution wrapper for MT pipeline
-- **Features**: Logging, cleanup, Google Drive upload integration
-- **Status**: ✅ **VALIDATED** - Proven to work reliably
-- **Usage**: `./run_background.sh srr_list.txt reference.fasta output_dir`
+### **`mt_setup.sh`**
+Environment setup and batch execution
+- **Usage**: Called automatically by `mt_launcher.sh` or used directly
+- **Features**: Micromamba environment setup, AWS disk configuration, system package installation
+- **Calls**: `mt_coordinator.sh` for parallel processing
+- **Best for**: Direct execution when environment setup is needed
 
-### **`mt_pipeline.sh`** (805 lines)  
-- **Purpose**: Core SRR processing pipeline
-- **Features**: sam-dump → alignment → consensus generation
-- **Status**: ✅ **VALIDATED** - Core processing logic
-- **Usage**: Called by run_background.sh and mt_batch.sh
-- **Optimized**: For /mnt/data NVMe storage
+### **`mt_coordinator.sh`**
+Parallel batch processor using GNU parallel
+- **Usage**: Called automatically by wrapper scripts
+- **Features**: Resource optimization, parallel job management, NVMe storage detection
+- **Configuration**: `--threads N --jobs P --resume --dry-run`
 
-### **`mt_batch.sh`** (536 lines)
-- **Purpose**: Parallel batch processing with GNU parallel
-- **Features**: Resource optimization, NVMe detection, parallel execution
-- **Status**: ✅ **VALIDATED** - Parallel processing engine
-- **Usage**: Called by run_background.sh for batch processing
+### **`mt_processor.sh`**
+Core single-sample processing pipeline
+- **Usage**: Called automatically by batch processor
+- **Process**: SRA download → alignment → variant calling → consensus generation
+- **Output**: BAM, VCF, consensus FASTA, depth analysis
 
 ## 🔧 **Utility Scripts**
 
-### **`check_alignment_data.sh`** (305 lines)
-- **Purpose**: Check SRA accessions for alignment data availability
-- **Features**: Batch checking, CSV reports, timeout handling
+### **`check_alignment_data.sh`**
+Check SRA accessions for alignment data availability
 - **Usage**: `./check_alignment_data.sh SRR123456` or `./check_alignment_data.sh -f accessions.txt`
 - **Output**: CSV report with alignment status
 
-### **`gdrive_upload.sh`** (305 lines)
-- **Purpose**: Google Drive upload functionality  
-- **Features**: OAuth authentication, progress tracking, folder organization
+### **`gdrive_upload.sh`**
+Google Drive upload functionality
 - **Usage**: `./gdrive_upload.sh /path/to/results`
-- **Integration**: Used by run_background.sh for optional cloud backup
+- **Features**: OAuth authentication, progress tracking, folder organization
 
-## 📄 **Test Data**
+## 📄 **Input Files**
 
-### **`srrs.txt`** (79 lines)
-- **Purpose**: Sample SRR accession list for testing
-- **Usage**: Test dataset with real SRR accessions
-- **Example**: `./run_background.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results`
+### **`srrs.txt`**
+SRA accession list for batch download
 
-### **`example_accessions.txt`** (15 lines)
-- **Purpose**: Small example dataset for quick testing
-- **Usage**: Quick test with minimal data
-- **Example**: `./run_background.sh example_accessions.txt ../reference/reference_mt.fasta /mnt/data/results`
 
-## 🚀 **Quick Start**
 
-### **Basic Processing**
+## 🚀 **Usage**
+
+### **Choose Your Script**
+
+| Scenario | Use |
+|----------|-----|
+| **Production runs (recommended)** | `mt_launcher.sh` |
+| **New environment setup** | `mt_setup.sh` |
+| **Container deployment** | `mt_launcher.sh` |
+
+### **Basic Commands**
 ```bash
-# Process SRR list with background execution
-./run_background.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+# Complete pipeline execution (recommended - handles everything)
+./mt_launcher.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+
+# Direct environment setup and processing (if needed)
+./mt_setup.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
 
 # Check alignment data availability
 ./check_alignment_data.sh -f srrs.txt -o alignment_report.csv
 
-# Upload results to Google Drive (optional)
+# Upload results to Google Drive (done automatically by mt_launcher.sh)
 ./gdrive_upload.sh /mnt/data/results/
 ```
 
-### **Integration with Container Deployment**
+## ⚙️ **Configuration**
+
+### **Command Line Options**
 ```bash
-# The container deployment uses these validated scripts
-cd ../deployment/
-source docker/mito-aliases.sh
-mito-run-file srrs.txt
+# mt_setup.sh / mt_launcher.sh options
+--threads N    # CPU threads per job (default: 4)
+--jobs P       # Parallel jobs (default: 2)
+--resume       # Resume interrupted processing
+--dry-run      # Show commands without execution
+--debug        # Enable debug mode with monitoring
 ```
-
-## 📊 **Cleanup Summary**
-
-### **Before Cleanup**
-- **23 files** (6,886 total lines)
-- **69% bloat** - monitoring, recovery, optimization scripts
-- **Complex interdependencies**
-- **High maintenance burden**
-
-### **After Cleanup**  
-- **7 files** (2,417 total lines)
-- **Only essential components**
-- **Clear, simple dependencies**
-- **Low maintenance burden**
-
-### **Reduction Achieved**
-- **70% fewer files** (23 → 7)
-- **65% less code** (6,886 → 2,417 lines)
-- **90% complexity reduction**
-- **Eliminated all bloat**
-
-## 🎯 **Architecture**
-
-### **Dependencies**
-```
-run_background.sh (main entry point)
-├── mt_batch.sh (parallel processing)
-│   └── mt_pipeline.sh (core processing)
-└── gdrive_upload.sh (optional upload)
-
-check_alignment_data.sh (standalone utility)
-```
-
-### **Data Flow**
-1. **Input**: SRR accession list
-2. **Processing**: run_background.sh → mt_batch.sh → mt_pipeline.sh
-3. **Output**: Consensus FASTA, VCF, logs, depth analysis
-4. **Optional**: Google Drive upload
-
-## 💡 **Key Benefits**
-
-### **Simplicity**
-- **7 essential files** vs 23 bloated files
-- **Clear purpose** for each component
-- **Simple dependencies** and data flow
-
-### **Reliability**
-- **Validated components** - proven to work
-- **No over-engineering** - simple, effective solutions
-- **Easy troubleshooting** - clear execution paths
-
-### **Maintainability**
-- **65% less code** to maintain
-- **No unnecessary complexity**
-- **Clear, focused functionality**
-
-### **Performance**
-- **Optimized for /mnt/data** NVMe storage
-- **Efficient parallel processing**
-- **Proven resource utilization**
-
-## 🔧 **Configuration**
 
 ### **Environment Variables**
 ```bash
-# Processing options
-THREADS=4              # Threads per job
-JOBS=2                 # Parallel jobs
-
-# Google Drive upload (optional)
-ENABLE_GDRIVE=true     # Enable upload
+DEBUG=1                # Enable resource monitoring
+ENABLE_GDRIVE=true     # Enable Google Drive upload
 AUTO_UPLOAD=true       # Auto-upload without prompting
 ```
 
-### **Storage Paths**
-- **Input**: SRR accession lists
+## 🔄 **Pipeline Flow**
+
+```
+Input: SRA accession list
+    ↓
+mt_launcher.sh (wrapper + logging + cleanup)
+    ↓
+mt_setup.sh (environment setup)
+    ↓
+Environment setup (micromamba, system packages, AWS disk)
+    ↓
+Tool verification (sra-tools, minimap2, samtools, bcftools)
+    ↓
+mt_coordinator.sh (parallel processing)
+    ↓
+mt_processor.sh (per sample: download → align → consensus)
+    ↓
+Output: FASTA, VCF, logs, depth analysis
+    ↓
+gdrive_upload.sh (optional cloud backup)
+```
+
+## 📂 **Output Structure**
+```
+results/
+├── consensus/              # Final consensus FASTA files
+├── vcf/                    # Variant calling files
+├── logs/                   # Processing logs per sample
+├── *.depth.tsv            # Coverage depth analysis
+└── run_summary.tsv        # Batch processing summary
+```
+
+## 📋 **Requirements**
+
+### **Dependencies**
+- **sra-tools**: SRA data download and extraction
+- **minimap2**: Fast sequence alignment
+- **samtools**: BAM file manipulation
+- **bcftools**: Variant calling and consensus generation
+- **parallel**: GNU parallel for batch processing
+
+### **Storage Recommendations**
 - **Reference**: `../reference/reference_mt.fasta`
-- **Output**: `/mnt/data/results/` (recommended)
-- **Temp**: `/mnt/data/` for optimal performance
+- **Output**: `/mnt/data/results/` (NVMe storage recommended)
+- **Temp**: `/mnt/data/` for optimal I/O performance
 
 ---
 
-**This directory now contains only the essential, validated components for reliable mitochondrial sequence processing. All unnecessary complexity has been eliminated.**
+**Essential scripts for reliable mitochondrial sequence processing from SRA data to consensus sequences.**

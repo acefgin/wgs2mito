@@ -23,9 +23,9 @@ rodent_mt_seq/
 │   └── *.fasta.fai                   # FASTA index files
 │
 ├── scripts/                           # Core validated pipeline scripts
-│   ├── run_background.sh              # Background execution wrapper
-│   ├── mt_pipeline.sh                 # Core SRR processing
-│   ├── mt_batch.sh                    # Parallel batch processing
+│   ├── mt_launcher.sh              # Background execution wrapper
+│   ├── mt_processor.sh                 # Core SRR processing
+│   ├── mt_coordinator.sh                    # Parallel batch processing
 │   ├── check_alignment_data.sh        # SRA alignment checking utility
 │   ├── gdrive_upload.sh               # Google Drive upload
 │   ├── srrs.txt                       # Sample SRR list
@@ -39,8 +39,8 @@ rodent_mt_seq/
     │   └── environment.yml            # Conda dependencies
     ├── scripts/
     │   ├── seqGet_aws.sh              # Container-optimized pipeline
-    │   ├── mt_pipeline.sh             # Core processing
-    │   ├── mt_batch.sh                # Batch processing
+    │   ├── mt_processor.sh             # Core processing
+    │   ├── mt_coordinator.sh                # Batch processing
     │   └── upload_to_gdrive.sh        # Google Drive upload
     └── reference/                     # Reference genomes
 ```
@@ -59,7 +59,7 @@ rodent_mt_seq/
 
 ### **`scripts/`** - Core Pipeline Scripts
 - **Purpose**: Essential validated pipeline components
-- **Architecture**: 3-script core (run_background.sh + mt_pipeline.sh + mt_batch.sh)
+- **Architecture**: 3-script core (mt_launcher.sh + mt_processor.sh + mt_coordinator.sh)
 - **Utilities**: Alignment checking and Google Drive upload
 - **Usage**: Direct script execution for maximum control
 
@@ -76,7 +76,7 @@ rodent_mt_seq/
 ```
 SRR Input → Background Execution → Parallel Processing → Individual Processing
     ↓              ↓                     ↓                    ↓
-run_background.sh → mt_batch.sh → GNU parallel → mt_pipeline.sh
+mt_launcher.sh → mt_coordinator.sh → GNU parallel → mt_processor.sh
                                                       ↓
                                            sam-dump/fasterq-dump
                                                       ↓
@@ -95,8 +95,8 @@ run_background.sh → mt_batch.sh → GNU parallel → mt_pipeline.sh
 deployment/scripts/seqGet_aws.sh (Container wrapper)
     ↓
 Uses validated scripts:
-    ├── mt_pipeline.sh (Core processing)
-    ├── mt_batch.sh (Parallel processing)  
+    ├── mt_processor.sh (Core processing)
+    ├── mt_coordinator.sh (Parallel processing)  
     └── upload_to_gdrive.sh (Google Drive upload)
 ```
 
@@ -127,13 +127,13 @@ mito-run-mus                    # M.m.musculus processing
 ### **Direct Script Usage**
 ```bash
 cd scripts/
-./run_background.sh srrs.txt ../reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/
+./mt_launcher.sh srrs.txt ../reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/
 ```
 
 ### **Batch Processing**
 ```bash
 cd scripts/
-./mt_batch.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/ --threads 4 --jobs 2
+./mt_coordinator.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/ --threads 4 --jobs 2
 ```
 
 ## 📊 Data Flow
@@ -205,7 +205,7 @@ Select subspecies → Use subspecies alias → Automated processing → Subspeci
 
 ### **For Advanced Users**
 - **Core scripts**: [scripts/README.md](scripts/README.md)
-- **Pipeline components**: `scripts/run_background.sh`
+- **Pipeline components**: `scripts/mt_launcher.sh`
 - **Utilities**: `scripts/check_alignment_data.sh`
 
 ### **For Container Users**
@@ -216,9 +216,9 @@ Select subspecies → Use subspecies alias → Automated processing → Subspeci
 ## 🔧 Key Components
 
 ### **Core Pipeline Scripts**
-- **`run_background.sh`** - Background execution with logging
-- **`mt_pipeline.sh`** - Core SRR processing logic
-- **`mt_batch.sh`** - Parallel batch processing
+- **`mt_launcher.sh`** - Background execution with logging
+- **`mt_processor.sh`** - Core SRR processing logic
+- **`mt_coordinator.sh`** - Parallel batch processing
 
 ### **Subspecies References**
 - **M.m.musculus** - Laboratory mouse reference

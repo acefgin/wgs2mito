@@ -112,7 +112,7 @@ shift
 echo "=========================================="
 echo "STARTING MITOCHONDRIAL PIPELINE"
 echo "=========================================="
-"$SCRIPT_DIR/run_mt_batch.sh" "$@" | filter_progress_spam
+"$SCRIPT_DIR/mt_setup.sh" "$@" | filter_progress_spam
 PIPELINE_EXIT_CODE=${PIPESTATUS[0]}
 
 echo ""

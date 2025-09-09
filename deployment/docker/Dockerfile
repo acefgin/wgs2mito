@@ -45,14 +45,17 @@ ENV CONDA_DEFAULT_ENV=base
 WORKDIR /pipeline
 RUN mkdir -p /pipeline/{data,results,reference,scripts,logs}
 
-# Copy minimal pipeline scripts (validated versions)
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_minimal.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/mt_pipeline.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/mt_batch.sh /pipeline/scripts/
-COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/upload_to_gdrive.sh /pipeline/scripts/
+# Copy pipeline scripts from root scripts directory
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/mt_processor.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/mt_coordinator.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/mt_setup.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/mt_launcher.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../scripts/gdrive_upload.sh /pipeline/scripts/
+COPY --chown=$MAMBA_USER:$MAMBA_USER scripts/seqGet_aws.sh /pipeline/scripts/
 
-# Copy reference genome
-COPY --chown=$MAMBA_USER:$MAMBA_USER reference/reference_mt.fasta /pipeline/reference/
+# Copy reference genomes from root reference directory
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../reference/*.fasta /pipeline/reference/
+COPY --chown=$MAMBA_USER:$MAMBA_USER ../reference/*.fai /pipeline/reference/
 
 # Make scripts executable
 RUN chmod +x /pipeline/scripts/*.sh
@@ -78,4 +81,4 @@ ENV NCBI_SETTINGS=""
 ENTRYPOINT ["/pipeline/scripts/container_init.sh"]
 
 # Default: show help
-CMD ["/pipeline/scripts/seqGet_minimal.sh", "--help"]
+CMD ["/pipeline/scripts/seqGet_aws.sh", "--help"]

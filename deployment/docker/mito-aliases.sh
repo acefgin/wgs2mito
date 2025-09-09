@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Concise Mito Pipeline Shell Aliases
-# Based on the validated run_background.sh approach
+# Based on the validated mt_launcher.sh approach
 
 # Default run with /mnt/data mounting for data and cache
 alias mito-run='docker run -d \

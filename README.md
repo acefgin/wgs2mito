@@ -44,14 +44,14 @@ mito-consensus                  # List consensus files
 
 ```bash
 # Background processing (recommended)
-cd scripts/
-./run_background.sh srrs.txt ../reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/
+
+./scripts/mt_launcher.sh ./scripts/srrs.txt ./reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/
 
 # Batch processing
-./mt_batch.sh srrs.txt ../reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/ --threads 4 --jobs 2
+./scripts/mt_coordinator.sh ./scripts/srrs.txt ./reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/ --threads 4 --jobs 2
 
 # Single sample processing
-./mt_pipeline.sh SRR123456 ../reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/ 4
+./scripts/mt_processor.sh SRR123456 ./reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/ 4
 ```
 
 ## 🧬 Mouse Subspecies Support
@@ -98,10 +98,10 @@ AUTO_UPLOAD=true           # Auto-upload without prompting
 ### Performance Options
 ```bash
 # High performance (more resources)
-./run_background.sh srrs.txt reference.fasta /mnt/data/results/ --threads 8 --jobs 4
+./scripts/mt_launcher.sh srrs.txt reference.fasta /mnt/data/results/ --threads 8 --jobs 4
 
 # Conservative (fewer resources)  
-./run_background.sh srrs.txt reference.fasta /mnt/data/results/ --threads 2 --jobs 1
+./scripts/mt_launcher.sh srrs.txt reference.fasta /mnt/data/results/ --threads 2 --jobs 1
 ```
 
 ## 🔧 Utilities
@@ -124,6 +124,15 @@ AUTO_UPLOAD=true           # Auto-upload without prompting
 ```bash
 # Install dependencies
 sudo apt install samtools bcftools minimap2 sra-tools parallel docker.io
+```
+
+### Setup Data Directory
+```bash
+# Create /mnt/data directory with proper permissions
+sudo mkdir -p /mnt/data
+sudo chown $USER:$USER /mnt/data
+sudo chmod 755 /mnt/data
+
 ```
 
 ### Container Setup
@@ -158,7 +167,7 @@ tail -f mt_batch_*.log
 ls -la /mnt/data/mt_results/
 
 # Debug single sample
-./scripts/mt_pipeline.sh SRR123456 reference.fasta output/ 1
+./scripts/mt_processor.sh SRR123456 reference.fasta output/ 1
 ```
 
 ## 📚 Documentation
