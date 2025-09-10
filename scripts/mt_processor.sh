@@ -437,7 +437,7 @@ if [[ ! -f "$BAM_SORT" ]]; then
   
   log_timing "Starting prefetch download"
   # Use prefetch quiet mode to suppress verbose output
-  prefetch -p --quiet -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" || true
+  prefetch --quiet -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" || true
   log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
