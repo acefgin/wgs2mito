@@ -47,6 +47,7 @@ mito-consensus                  # List consensus files
 
 ./scripts/mt_launcher.sh ./scripts/srrs.txt ./reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/
 
+
 # Batch processing
 ./scripts/mt_coordinator.sh ./scripts/srrs.txt ./reference/NC_010339.1\ M.m.musculus.fasta /mnt/data/results/ --threads 4 --jobs 2
 
