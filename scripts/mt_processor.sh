@@ -229,10 +229,33 @@ check_data_access_page() {
 detect_mito_region() {
   local testnames=("chrM" "MT" "M" "chrMT" "NC_010339.1" "NC_005089.1" "J01415.2" "mitochondrion_genome" "mitochondrion")
   for name in "${testnames[@]}"; do
+    log_debug "Testing mito region name: $name"
+    # Test if sam-dump can extract data for this region name
     if timeout 15s bash -c "sam-dump --aligned-region \"${name}:1-100\" \"${SRR}\" 2>/dev/null | head -c1 >/dev/null"; then
-      echo "$name"; return 0
+      log_debug "sam-dump responds to region name: $name"
+      
+      # Additional validation: try to extract a small sample and check if it looks reasonable
+      local test_output
+      test_output=$(timeout 10s bash -c "sam-dump --aligned-region \"${name}:1-1000\" \"${SRR}\" 2>/dev/null | head -5")
+      
+      if [[ -n "$test_output" ]]; then
+        # Check if the output contains SAM format data (starts with @ for headers or has tab-separated fields)
+        if echo "$test_output" | grep -q -E "^@|^[^@].*\t"; then
+          log_debug "Region $name produces valid SAM output"
+          echo "$name"
+          return 0
+        else
+          log_debug "Region $name produces invalid SAM output"
+        fi
+      else
+        log_debug "Region $name produces no output"
+      fi
+    else
+      log_debug "sam-dump does not respond to region name: $name"
     fi
   done
+  
+  log_debug "No valid mitochondrial region name found"
   return 1
 }
 
@@ -381,8 +404,28 @@ if [[ $ALIGN_AVAIL -eq 0 ]]; then
       | samtools view -b - \
       | samtools sort -@ "$THREADS" -o "$BAM_SORT"
     samtools index "$BAM_SORT"
-    EXTRACT_MODE="sam-dump"
-    log_timing "Completed sam-dump extraction successfully"
+    
+    # Validate that we actually extracted mitochondrial reads
+    log "Validating extracted reads contain mitochondrial data"
+    MITO_READS=$(samtools idxstats "$BAM_SORT" | grep -E "^(chrM|MT|M|chrMT|NC_[0-9]+\.[0-9]+|mitochondr)" | awk '{sum+=$3} END{print sum+0}')
+    TOTAL_READS=$(samtools idxstats "$BAM_SORT" | awk '{sum+=$3} END{print sum+0}')
+    
+    log "Extracted reads: $TOTAL_READS total, $MITO_READS mitochondrial"
+    
+    if [[ $MITO_READS -gt 0 ]]; then
+      EXTRACT_MODE="sam-dump"
+      log_timing "Completed sam-dump extraction successfully"
+    else
+      log_warn "sam-dump extracted $TOTAL_READS reads but none are mitochondrial"
+      log_warn "Available chromosomes: $(samtools idxstats "$BAM_SORT" | head -5 | cut -f1 | tr '\n' ' ')"
+      log "No mitochondrial chromosome found in aligned data - will fallback to FASTQ processing"
+      
+      # Clean up the failed BAM file
+      rm -f "$BAM_SORT" "$BAM_SORT.bai"
+      
+      EXTRACT_MODE="unknown-aligned"
+      log_timing "sam-dump extraction failed - no mitochondrial reads found"
+    fi
   else
     log "Could not detect mito contig name via sam-dump probe."
     EXTRACT_MODE="unknown-aligned"
@@ -753,14 +796,45 @@ fi
 # ---------- STEP 3: QC, variants, consensus --------------------------------
 log "Computing depth"
 log_timing "Starting QC and analysis phase"
-samtools depth -aa -r MT "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
+
+# Dynamically detect the actual mitochondrial chromosome name in the BAM file
+log "Detecting actual mitochondrial chromosome name in BAM file"
+ACTUAL_MT_CHR=""
+# Check common mitochondrial chromosome names in order of preference
+for chr_name in "chrM" "MT" "M" "chrMT" "NC_010339.1" "NC_005089.1" "J01415.2" "mitochondrion_genome" "mitochondrion"; do
+  if samtools idxstats "$BAM_SORT" | grep -q "^${chr_name}[[:space:]]"; then
+    ACTUAL_MT_CHR="$chr_name"
+    log "Detected mitochondrial chromosome: $ACTUAL_MT_CHR"
+    break
+  fi
+done
+
+if [[ -z "$ACTUAL_MT_CHR" ]]; then
+  log_error "Could not detect mitochondrial chromosome in BAM file"
+  log_error "Available chromosomes:"
+  samtools idxstats "$BAM_SORT" | head -10 >&2
+  exit 1
+fi
+
+samtools depth -aa -r "$ACTUAL_MT_CHR" "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
 samtools flagstat "$BAM_SORT" > "$OUTDIR/logs/${SRR}.flagstat.txt"
 samtools idxstats "$BAM_SORT" > "$OUTDIR/logs/${SRR}.idxstats.txt"
 log_timing "Completed depth and stats computation"
 
 log "Calling variants (bcftools mpileup+call)"
 log_timing "Starting variant calling"
-bcftools mpileup -f "$ALIAS_REF" -Ou "$BAM_SORT" \
+
+# Ensure reference chromosome name matches the BAM chromosome name for variant calling
+VARIANT_REF="$ALIAS_REF"
+if [[ "$ACTUAL_MT_CHR" != "chrM" ]]; then
+  # Create a temporary reference with the correct chromosome name
+  VARIANT_REF="$OUTDIR/tmp/ref_${ACTUAL_MT_CHR}.fasta"
+  log "Creating reference with matching chromosome name: $ACTUAL_MT_CHR"
+  sed "1s/^>.*/>$ACTUAL_MT_CHR/" "$REF" > "$VARIANT_REF"
+  samtools faidx "$VARIANT_REF"
+fi
+
+bcftools mpileup -f "$VARIANT_REF" -Ou "$BAM_SORT" \
   | bcftools call -mv -Ob -o "$OUTDIR/vcf/${SRR}.variants.bcf"
 bcftools index "$OUTDIR/vcf/${SRR}.variants.bcf"
 bcftools view "$OUTDIR/vcf/${SRR}.variants.bcf" -Oz -o "$OUTDIR/vcf/${SRR}.variants.vcf.gz"
@@ -770,7 +844,7 @@ log_timing "Completed variant calling"
 log "Building consensus (header = accession ID)"
 log_timing "Starting consensus generation"
 # Write consensus, then force header to be exactly >$SRR
-bcftools consensus -f "$ALIAS_REF" "$OUTDIR/vcf/${SRR}.variants.bcf" > "$OUTDIR/consensus/${SRR}.consensus.fasta"
+bcftools consensus -f "$VARIANT_REF" "$OUTDIR/vcf/${SRR}.variants.bcf" > "$OUTDIR/consensus/${SRR}.consensus.fasta"
 sed -i "1s/^>.*/>${SRR}/" "$OUTDIR/consensus/${SRR}.consensus.fasta"
 log_timing "Completed consensus generation"
 
