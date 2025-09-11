@@ -105,105 +105,122 @@ handle_critical_error() {
 }
 require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' not found" >&2; exit 127; }; done; }
 
-# ---------- enhanced alignment availability check via NCBI data-access -----
+# ---------- enhanced alignment availability check via NCBI backend API -----
 check_data_access_page() {
     local srr="$1"
-    echo "  Checking NCBI data access page for $srr..." >&2
+    echo "  Checking NCBI backend API for alignment data for $srr..." >&2
     
     # Check if curl is available
     if ! command -v curl >/dev/null 2>&1; then
-        echo "    curl not available, cannot check data access page" >&2
+        echo "    curl not available, cannot check data access API" >&2
         return 2  # Return 2 to indicate method unavailable
     fi
     
-    local data_access_url="https://trace.ncbi.nlm.nih.gov/Traces/?view=run_browser&acc=${srr}&display=data-access"
-    local temp_page="${TMPDIR}/data_access_${srr}.html"
+    # Use the backend API that provides XML data instead of the HTML frontend
+    local api_url="https://trace.ncbi.nlm.nih.gov/Traces/sra-db-be/run?acc=${srr}&display=data-access"
+    local temp_xml="${TMPDIR}/data_access_${srr}.xml"
     
-    # Download the data access page with timeout
-    echo "    Fetching data access page..." >&2
-    if ! timeout 30 curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
-        echo "    Failed to fetch data access page for $srr" >&2
-        rm -f "$temp_page"
+    # Download the API response with timeout
+    echo "    Fetching API data..." >&2
+    if ! timeout 30 curl -s -L -o "$temp_xml" "$api_url" 2>/dev/null; then
+        echo "    Failed to fetch API data for $srr" >&2
+        rm -f "$temp_xml"
         return 1
     fi
     
-    # Check if page was downloaded successfully
-    if [[ ! -s "$temp_page" ]]; then
-        echo "    Empty or invalid data access page for $srr" >&2
-        rm -f "$temp_page"
+    # Check if XML was downloaded successfully
+    if [[ ! -s "$temp_xml" ]]; then
+        echo "    Empty or invalid API response for $srr" >&2
+        rm -f "$temp_xml"
         return 1
     fi
     
-    # Look for Original format section and alignment indicators
-    local has_original_format=false
-    local has_bam_files=false
-    local s3_urls=()
-    
-    # Check for "Original format" section
-    if grep -qi "original format" "$temp_page"; then
-        has_original_format=true
-        echo "    ✓ Found 'Original format' section" >&2
+    # Check if it's valid XML (starts with <?xml)
+    if ! head -1 "$temp_xml" | grep -q "<?xml"; then
+        echo "    Invalid XML response for $srr" >&2
+        rm -f "$temp_xml"
+        return 1
     fi
     
-    # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
-    # Be more specific to avoid false positives from JavaScript files
-    local alignment_patterns="\.bam\b\|\.cram\b\|\.sam\b\|\.sra.*align\|original.*format.*bam\|original.*format.*cram"
+    local has_alignment_info=false
+    local has_original_bam=false
+    local alignment_urls=()
+    local found_file_types=()
     
-    # Create a filtered version of the page without JavaScript/script content
-    local filtered_content
-    filtered_content=$(grep -v "\.js\|<script\|javascript" "$temp_page" 2>/dev/null || true)
+    # Check for AlignInfo section (indicates aligned data exists)
+    if grep -q "<AlignInfo" "$temp_xml"; then
+        has_alignment_info=true
+        echo "    ✓ Found AlignInfo section (alignment data exists)" >&2
+    fi
     
-    if echo "$filtered_content" | grep -qi "$alignment_patterns"; then
-        has_bam_files=true
+    # Look for BAM/CRAM files with supertype="Original" (original alignment files)
+    local original_files
+    original_files=$(grep -E 'supertype="Original".*semantic_name="(bam|cram|sam)"' "$temp_xml" 2>/dev/null || true)
+    
+    if [[ -n "$original_files" ]]; then
+        has_original_bam=true
         
-        # Identify specific file types found (check filtered content only)
-        local found_types=()
-        if echo "$filtered_content" | grep -qi "\.bam\b"; then
-            found_types+=("BAM")
-        fi
-        if echo "$filtered_content" | grep -qi "\.cram\b"; then
-            found_types+=("CRAM")
-        fi
-        if echo "$filtered_content" | grep -qi "\.sam\b"; then
-            found_types+=("SAM")
-        fi
-        if echo "$filtered_content" | grep -qi "\.sra.*align"; then
-            found_types+=("SRA-aligned")
-        fi
+        # Extract file types and URLs
+        while IFS= read -r line; do
+            if [[ -n "$line" ]]; then
+                # Extract semantic_name (file type)
+                if [[ "$line" =~ semantic_name=\"([^\"]+)\" ]]; then
+                    local file_type="${BASH_REMATCH[1]^^}"  # Convert to uppercase
+                    if [[ ! " ${found_file_types[*]} " =~ " ${file_type} " ]]; then
+                        found_file_types+=("$file_type")
+                    fi
+                fi
+                
+                # Extract URL
+                if [[ "$line" =~ url=\"([^\"]+)\" ]]; then
+                    local file_url="${BASH_REMATCH[1]}"
+                    alignment_urls+=("$file_url")
+                    echo "    ✓ Found original ${file_type,,} file: $file_url" >&2
+                fi
+            fi
+        done <<< "$original_files"
         
-        if [[ ${#found_types[@]} -gt 0 ]]; then
-            echo "    ✓ Found alignment file indicators: ${found_types[*]}" >&2
-        else
-            echo "    ✓ Found alignment file indicators" >&2
+        if [[ ${#found_file_types[@]} -gt 0 ]]; then
+            echo "    ✓ Found original alignment files: ${found_file_types[*]}" >&2
         fi
     fi
     
-    # Extract S3 URLs
-    local s3_pattern='https://[^"]*\.s3\.amazonaws\.com[^"]*'
-    while IFS= read -r url; do
-        if [[ -n "$url" ]]; then
-            s3_urls+=("$url")
-            echo "    S3 URL found: $url" >&2
+    # Also check for any BAM/CRAM files (even if not marked as "Original")
+    if [[ "$has_original_bam" == "false" ]]; then
+        local any_bam_files
+        any_bam_files=$(grep -E 'semantic_name="(bam|cram|sam)"' "$temp_xml" 2>/dev/null || true)
+        
+        if [[ -n "$any_bam_files" ]]; then
+            echo "    ✓ Found alignment files (not marked as Original)" >&2
+            has_original_bam=true
+            
+            # Extract URLs for any alignment files
+            while IFS= read -r line; do
+                if [[ -n "$line" ]] && [[ "$line" =~ url=\"([^\"]+)\" ]]; then
+                    alignment_urls+=("${BASH_REMATCH[1]}")
+                fi
+            done <<< "$any_bam_files"
         fi
-    done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
+    fi
     
     # Clean up temporary file
-    rm -f "$temp_page"
+    rm -f "$temp_xml"
     
-    # Export S3 URLs for potential use
-    if [[ ${#s3_urls[@]} -gt 0 ]]; then
-        export "S3_URLS_${srr//-/_}"="${s3_urls[*]}"
+    # Export alignment URLs for potential use
+    if [[ ${#alignment_urls[@]} -gt 0 ]]; then
+        export "ALIGNMENT_URLS_${srr//-/_}"="${alignment_urls[*]}"
+        export "S3_URLS_${srr//-/_}"="${alignment_urls[*]}"  # Keep old variable for compatibility
     fi
     
     # Determine if alignment data is available
-    if [[ "$has_original_format" == "true" ]] && [[ "$has_bam_files" == "true" ]]; then
-        echo "    ✓ Alignment data appears to be available for $srr" >&2
+    if [[ "$has_alignment_info" == "true" ]] && [[ "$has_original_bam" == "true" ]]; then
+        echo "    ✓ Alignment data confirmed available for $srr" >&2
         return 0
-    elif [[ "$has_original_format" == "true" ]] || [[ "$has_bam_files" == "true" ]]; then
-        echo "    ? Partial alignment indicators found for $srr" >&2
-        return 0  # Assume available with partial indicators
+    elif [[ "$has_alignment_info" == "true" ]] || [[ "$has_original_bam" == "true" ]]; then
+        echo "    ✓ Alignment data likely available for $srr" >&2
+        return 0
     else
-        echo "    ✗ No alignment data indicators found for $srr" >&2
+        echo "    ✗ No alignment data found for $srr" >&2
         return 1
     fi
 }

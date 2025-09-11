@@ -9,7 +9,7 @@ set -euo pipefail
 #   bash check_alignment_data.sh -f accessions.txt                   # Check accessions from file
 #   bash check_alignment_data.sh -f accessions.txt -o report.csv     # Save report to file
 #
-# Output: CSV report with columns: accession, has_alignment_data, original_format, alignment_files, s3_urls_count, check_time, notes
+# Output: CSV report with columns: accession, has_alignment_data, original_format, alignment_files, alignment_urls_count, check_time, notes
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
@@ -70,9 +70,9 @@ OUTPUT FORMAT:
     CSV with columns:
     - accession: SRA accession ID
     - has_alignment_data: yes/no/unknown
-    - original_format: true/false (presence of "Original format" section)
+    - original_format: true/false (presence of AlignInfo section)
     - alignment_files: detected file types (BAM,CRAM,SAM,etc.)
-    - s3_urls_count: number of S3 URLs found
+    - alignment_urls_count: number of alignment file URLs found
     - check_time: timestamp of check
     - notes: additional information or error messages
 
@@ -142,7 +142,7 @@ log() {
     echo "[$(date +'%F %T')] $*" >&2
 }
 
-# Enhanced version of the check_data_access_page function from mt_pipeline.sh
+# Enhanced version of the check_data_access_page function from mt_processor.sh (using backend API)
 check_alignment_data() {
     local srr="$1"
     
@@ -152,93 +152,123 @@ check_alignment_data() {
     local has_alignment="unknown"
     local original_format="false"
     local alignment_files=""
-    local s3_urls_count=0
+    local alignment_urls_count=0
     local notes=""
     local check_time
     check_time=$(date +'%F %T')
     
-    local data_access_url="https://trace.ncbi.nlm.nih.gov/Traces/?view=run_browser&acc=${srr}&display=data-access"
-    local temp_page="${TMPDIR}/data_access_${srr}_$$.html"
+    # Use the backend API that provides XML data instead of the HTML frontend
+    local api_url="https://trace.ncbi.nlm.nih.gov/Traces/sra-db-be/run?acc=${srr}&display=data-access"
+    local temp_xml="${TMPDIR}/data_access_${srr}_$$.xml"
     
-    # Download the data access page with timeout
-    if ! timeout "$TIMEOUT_DURATION" curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
-        notes="Failed to fetch data access page"
+    # Download the API response with timeout
+    if ! timeout "$TIMEOUT_DURATION" curl -s -L -o "$temp_xml" "$api_url" 2>/dev/null; then
+        notes="Failed to fetch API data"
         has_alignment="unknown"
-    elif [[ ! -s "$temp_page" ]]; then
-        notes="Empty or invalid data access page"
+    elif [[ ! -s "$temp_xml" ]]; then
+        notes="Empty or invalid API response"
+        has_alignment="unknown"
+    elif ! head -1 "$temp_xml" | grep -q "<?xml"; then
+        notes="Invalid XML response"
         has_alignment="unknown"
     else
-        # Parse the page content
-        local has_original_format=false
-        local has_bam_files=false
-        local s3_urls=()
+        # Parse the XML content
+        local has_alignment_info=false
+        local has_original_bam=false
+        local alignment_urls=()
+        local found_file_types=()
         
-        # Check for "Original format" section
-        if grep -qi "original format" "$temp_page"; then
-            has_original_format=true
-            original_format="true"
+        # Check for AlignInfo section (indicates aligned data exists)
+        if grep -q "<AlignInfo" "$temp_xml"; then
+            has_alignment_info=true
+            original_format="true"  # AlignInfo indicates original aligned data
         fi
         
-        # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
-        local alignment_patterns="\.bam\b\|\.cram\b\|\.sam\b\|\.sra.*align\|original.*format.*bam\|original.*format.*cram"
+        # Look for BAM/CRAM files with supertype="Original" (original alignment files)
+        local original_files
+        original_files=$(grep -E 'supertype="Original".*semantic_name="(bam|cram|sam)"' "$temp_xml" 2>/dev/null || true)
         
-        # Create a filtered version without JavaScript/script content
-        local filtered_content
-        filtered_content=$(grep -v "\.js\|<script\|javascript" "$temp_page" 2>/dev/null || true)
+        if [[ -n "$original_files" ]]; then
+            has_original_bam=true
+            
+            # Extract file types and URLs
+            while IFS= read -r line; do
+                if [[ -n "$line" ]]; then
+                    # Extract semantic_name (file type)
+                    if [[ "$line" =~ semantic_name=\"([^\"]+)\" ]]; then
+                        local file_type="${BASH_REMATCH[1]^^}"  # Convert to uppercase
+                        if [[ ! " ${found_file_types[*]} " =~ " ${file_type} " ]]; then
+                            found_file_types+=("$file_type")
+                        fi
+                    fi
+                    
+                    # Extract URL
+                    if [[ "$line" =~ url=\"([^\"]+)\" ]]; then
+                        local file_url="${BASH_REMATCH[1]}"
+                        alignment_urls+=("$file_url")
+                    fi
+                fi
+            done <<< "$original_files"
+        fi
         
-        if echo "$filtered_content" | grep -qi "$alignment_patterns"; then
-            has_bam_files=true
+        # Also check for any BAM/CRAM files (even if not marked as "Original")
+        if [[ "$has_original_bam" == "false" ]]; then
+            local any_bam_files
+            any_bam_files=$(grep -E 'semantic_name="(bam|cram|sam)"' "$temp_xml" 2>/dev/null || true)
             
-            # Identify specific file types found
-            local found_types=()
-            if echo "$filtered_content" | grep -qi "\.bam\b"; then
-                found_types+=("BAM")
-            fi
-            if echo "$filtered_content" | grep -qi "\.cram\b"; then
-                found_types+=("CRAM")
-            fi
-            if echo "$filtered_content" | grep -qi "\.sam\b"; then
-                found_types+=("SAM")
-            fi
-            if echo "$filtered_content" | grep -qi "\.sra.*align"; then
-                found_types+=("SRA-aligned")
-            fi
-            
-            if [[ ${#found_types[@]} -gt 0 ]]; then
-                alignment_files=$(IFS=,; echo "${found_types[*]}")
+            if [[ -n "$any_bam_files" ]]; then
+                has_original_bam=true
+                
+                # Extract file types and URLs
+                while IFS= read -r line; do
+                    if [[ -n "$line" ]]; then
+                        # Extract semantic_name (file type)
+                        if [[ "$line" =~ semantic_name=\"([^\"]+)\" ]]; then
+                            local file_type="${BASH_REMATCH[1]^^}"  # Convert to uppercase
+                            if [[ ! " ${found_file_types[*]} " =~ " ${file_type} " ]]; then
+                                found_file_types+=("$file_type")
+                            fi
+                        fi
+                        
+                        # Extract URL
+                        if [[ "$line" =~ url=\"([^\"]+)\" ]]; then
+                            alignment_urls+=("${BASH_REMATCH[1]}")
+                        fi
+                    fi
+                done <<< "$any_bam_files"
             fi
         fi
         
-        # Count S3 URLs
-        local s3_pattern='https://[^"]*\.s3\.amazonaws\.com[^"]*'
-        while IFS= read -r url; do
-            if [[ -n "$url" ]]; then
-                ((s3_urls_count++))
-            fi
-        done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
+        # Set alignment files list
+        if [[ ${#found_file_types[@]} -gt 0 ]]; then
+            alignment_files=$(IFS=,; echo "${found_file_types[*]}")
+        fi
+        
+        # Count alignment URLs
+        alignment_urls_count=${#alignment_urls[@]}
         
         # Determine final result
-        if [[ "$has_original_format" == "true" && "$has_bam_files" == "true" ]]; then
+        if [[ "$has_alignment_info" == "true" && "$has_original_bam" == "true" ]]; then
             has_alignment="yes"
-            notes="Both original format section and alignment files found"
-        elif [[ "$has_original_format" == "true" || "$has_bam_files" == "true" ]]; then
+            notes="Alignment data confirmed available (AlignInfo + alignment files)"
+        elif [[ "$has_alignment_info" == "true" ]] || [[ "$has_original_bam" == "true" ]]; then
             has_alignment="yes"
-            if [[ "$has_original_format" == "true" ]]; then
-                notes="Original format section found"
+            if [[ "$has_alignment_info" == "true" ]]; then
+                notes="Alignment data likely available (AlignInfo found)"
             else
-                notes="Alignment file indicators found"
+                notes="Alignment files found (${alignment_files})"
             fi
         else
             has_alignment="no"
-            notes="No alignment data indicators found"
+            notes="No alignment data found"
         fi
     fi
     
     # Clean up temporary file
-    rm -f "$temp_page"
+    rm -f "$temp_xml"
     
-    # Echo result as a formatted string
-    echo "${srr},${has_alignment},${original_format},${alignment_files},${s3_urls_count},${check_time},${notes}"
+    # Echo result as a formatted string (updated column name from s3_urls_count to alignment_urls_count)
+    echo "${srr},${has_alignment},${original_format},${alignment_files},${alignment_urls_count},${check_time},${notes}"
 }
 
 # ---------- Load accessions ------------------------------------------------
@@ -270,7 +300,7 @@ else
 fi
 
 # Write CSV header
-echo "accession,has_alignment_data,original_format,alignment_files,s3_urls_count,check_time,notes" >&$OUTPUT_FD
+echo "accession,has_alignment_data,original_format,alignment_files,alignment_urls_count,check_time,notes" >&$OUTPUT_FD
 
 # Process each accession
 for i in "${!ACCESSIONS[@]}"; do
