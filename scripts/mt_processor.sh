@@ -753,7 +753,7 @@ fi
 # ---------- STEP 3: QC, variants, consensus --------------------------------
 log "Computing depth"
 log_timing "Starting QC and analysis phase"
-samtools depth -aa "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
+samtools depth -aa -r MT "$BAM_SORT" > "$OUTDIR/${SRR}.depth.tsv"
 samtools flagstat "$BAM_SORT" > "$OUTDIR/logs/${SRR}.flagstat.txt"
 samtools idxstats "$BAM_SORT" > "$OUTDIR/logs/${SRR}.idxstats.txt"
 log_timing "Completed depth and stats computation"
