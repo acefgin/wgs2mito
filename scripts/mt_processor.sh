@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mt_pipeline.sh (with data-access alignment check)
+# mt_processor.sh (with data-access alignment check)
 # Usage:
-#   bash mt_pipeline.sh SRR123456 "/path/to/mt_ref.fasta" /path/to/outdir [threads]
+#   bash mt_processor.sh SRR123456 "/path/to/mt_ref.fasta" /path/to/outdir [threads]
 #
 # Outputs:
 #   outdir/bam/${SRR}.mt.sorted.bam(.bai)
@@ -18,7 +18,20 @@ REF="${2:?Path to mitochondrial reference FASTA required}"
 OUTDIR="${3:?Output directory required}"
 THREADS="${4:-8}"
 
-mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs}
+# Normalize OUTDIR path - remove all trailing slashes to prevent double slashes
+OUTDIR="${OUTDIR%"${OUTDIR##*[!/]}"}"
+
+# Ensure base output directory exists before proceeding
+if ! mkdir -p "$OUTDIR"/{bam,vcf,consensus,logs,tmp}; then
+  echo "FATAL: Could not create output directory structure: $OUTDIR" >&2
+  echo "This may indicate:" >&2
+  echo "  - Insufficient permissions" >&2
+  echo "  - Parent directory doesn't exist (e.g., /mnt/data/ on AWS)" >&2
+  echo "  - Disk space issues" >&2
+  echo "Current user: $(whoami)" >&2
+  echo "Directory path: $OUTDIR" >&2
+  exit 1
+fi
 # Use separate tmp structure - prefer local NVMe if available
 : "${TMPDIR:=$OUTDIR/tmp}"
 mkdir -p "$TMPDIR"
@@ -43,26 +56,63 @@ cleanup_temp_files "*${SRR}*" "previous run temporary"
 START_TIME=$(date +%s)
 START_TIME_READABLE=$(date +'%F %T')
 
-# ---------- small utils ----------------------------------------------------
-log() { echo "[$(date +'%F %T')] [$SRR] $*" | tee -a "$LOG" >&2; }
+# ---------- enhanced logging utils ----------------------------------------------------
+# Function to filter out verbose percentage-only progress output from fasterq-dump
+filter_fasterq_spam() {
+    # Remove lines that are predominantly percentage values
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*-[[:space:]]*[0-9]+\.[0-9]+%([[:space:]]+[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    grep -v -E "^[[:space:]]*[0-9]+\.[0-9]+%-([[:space:]]*[0-9]+\.[0-9]+%)*[[:space:]]*$" | \
+    # Keep lines that have actual content beyond just percentages
+    grep -E "." || true
+}
+log() { echo "[$(date +'%F %T')] [$SRR] $*" >&2; }
+log_error() { echo "[$(date +'%F %T')] [$SRR] ERROR: $*" >&2; }
+log_warn() { echo "[$(date +'%F %T')] [$SRR] WARN: $*" >&2; }
+log_debug() { 
+    if [[ "${DEBUG:-0}" == "1" ]]; then
+        echo "[$(date +'%F %T')] [$SRR] DEBUG: $*" >&2; 
+    fi
+}
 log_timing() {
     local current_time=$(date +%s)
     local elapsed=$((current_time - START_TIME))
     local hours=$((elapsed / 3600))
     local minutes=$(((elapsed % 3600) / 60))
     local seconds=$((elapsed % 60))
-    printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" | tee -a "$LOG" >&2
+    printf "[$(date +'%F %T')] [$SRR] TIMING: %02d:%02d:%02d elapsed | %s\n" "$hours" "$minutes" "$seconds" "$*" >&2
+}
+
+# Enhanced error handling
+handle_critical_error() {
+    local error_msg="$1"
+    local exit_code="${2:-1}"
+    
+    log_error "CRITICAL ERROR: $error_msg"
+    log_error "Process will exit with code $exit_code"
+    
+    # Capture system state for debugging
+    log_error "System state at error:"
+    log_error "  Available disk space: $(df -h "$TMPDIR" 2>/dev/null | tail -1 || echo 'unknown')"
+    log_error "  Memory usage: $(free -h | grep Mem: || echo 'unknown')"
+    log_error "  Active processes: $(pgrep -f "$SRR" 2>/dev/null | wc -l || echo '0')"
+    
+    # Clean up before exit
+    log_error "Performing emergency cleanup..."
+    rm -rf "$TMPDIR"/*"$SRR"* 2>/dev/null || true
+    
+    exit "$exit_code"
 }
 require() { for b in "$@"; do command -v "$b" >/dev/null || { echo "ERROR: '$b' not found" >&2; exit 127; }; done; }
 
 # ---------- enhanced alignment availability check via NCBI data-access -----
 check_data_access_page() {
     local srr="$1"
-    echo "  Checking NCBI data access page for $srr..." | tee -a "$LOG"
+    echo "  Checking NCBI data access page for $srr..." >&2
     
     # Check if curl is available
     if ! command -v curl >/dev/null 2>&1; then
-        echo "    curl not available, cannot check data access page" | tee -a "$LOG"
+        echo "    curl not available, cannot check data access page" >&2
         return 2  # Return 2 to indicate method unavailable
     fi
     
@@ -70,16 +120,16 @@ check_data_access_page() {
     local temp_page="${TMPDIR}/data_access_${srr}.html"
     
     # Download the data access page with timeout
-    echo "    Fetching data access page..." | tee -a "$LOG"
+    echo "    Fetching data access page..." >&2
     if ! timeout 30 curl -s -L -o "$temp_page" "$data_access_url" 2>/dev/null; then
-        echo "    Failed to fetch data access page for $srr" | tee -a "$LOG"
+        echo "    Failed to fetch data access page for $srr" >&2
         rm -f "$temp_page"
         return 1
     fi
     
     # Check if page was downloaded successfully
     if [[ ! -s "$temp_page" ]]; then
-        echo "    Empty or invalid data access page for $srr" | tee -a "$LOG"
+        echo "    Empty or invalid data access page for $srr" >&2
         rm -f "$temp_page"
         return 1
     fi
@@ -92,7 +142,7 @@ check_data_access_page() {
     # Check for "Original format" section
     if grep -qi "original format" "$temp_page"; then
         has_original_format=true
-        echo "    ✓ Found 'Original format' section" | tee -a "$LOG"
+        echo "    ✓ Found 'Original format' section" >&2
     fi
     
     # Check for alignment file indicators (BAM, CRAM, SAM, etc.)
@@ -122,9 +172,9 @@ check_data_access_page() {
         fi
         
         if [[ ${#found_types[@]} -gt 0 ]]; then
-            echo "    ✓ Found alignment file indicators: ${found_types[*]}" | tee -a "$LOG"
+            echo "    ✓ Found alignment file indicators: ${found_types[*]}" >&2
         else
-            echo "    ✓ Found alignment file indicators" | tee -a "$LOG"
+            echo "    ✓ Found alignment file indicators" >&2
         fi
     fi
     
@@ -133,7 +183,7 @@ check_data_access_page() {
     while IFS= read -r url; do
         if [[ -n "$url" ]]; then
             s3_urls+=("$url")
-            echo "    S3 URL found: $url" | tee -a "$LOG"
+            echo "    S3 URL found: $url" >&2
         fi
     done < <(grep -oE "$s3_pattern" "$temp_page" 2>/dev/null || true)
     
@@ -147,13 +197,13 @@ check_data_access_page() {
     
     # Determine if alignment data is available
     if [[ "$has_original_format" == "true" ]] && [[ "$has_bam_files" == "true" ]]; then
-        echo "    ✓ Alignment data appears to be available for $srr" | tee -a "$LOG"
+        echo "    ✓ Alignment data appears to be available for $srr" >&2
         return 0
     elif [[ "$has_original_format" == "true" ]] || [[ "$has_bam_files" == "true" ]]; then
-        echo "    ? Partial alignment indicators found for $srr" | tee -a "$LOG"
+        echo "    ? Partial alignment indicators found for $srr" >&2
         return 0  # Assume available with partial indicators
     else
-        echo "    ✗ No alignment data indicators found for $srr" | tee -a "$LOG"
+        echo "    ✗ No alignment data indicators found for $srr" >&2
         return 1
     fi
 }
@@ -178,11 +228,99 @@ index_ref() {
   header=$(grep "^>" "$REF" | head -n1 | sed 's/^>//')
   if [[ "$header" != "chrM" ]]; then
     local ALIAS="$OUTDIR/tmp/ref_chrM.fasta"
+    local LOCK_FILE="$ALIAS.lock"
+    
+    # Use file locking to prevent race conditions in parallel processing
     if [[ ! -f "$ALIAS" ]]; then
       log "Creating chrM-aliased reference"
-      # SAFE: only change the FIRST header line, copy everything else verbatim
-      sed '1s/^>.*/>chrM/' "$REF" > "$ALIAS"
-      samtools faidx "$ALIAS"
+      
+      # Ensure the tmp directory exists with robust error handling
+      local alias_dir
+      alias_dir="$(dirname "$ALIAS")"
+      if ! mkdir -p "$alias_dir"; then
+        log_error "Failed to create directory: $alias_dir"
+        exit 1
+      fi
+      
+      # Use flock if available, otherwise use a simple lock file approach
+      if command -v flock >/dev/null 2>&1; then
+        # Use flock for atomic file creation
+        (
+          flock -x 200
+          # Double-check inside the lock to avoid duplicate work
+          if [[ ! -f "$ALIAS" ]]; then
+            log "Creating chrM-aliased reference (with flock protection)"
+            # Create temporary file first, then move atomically
+            local TEMP_ALIAS="${ALIAS}.tmp.$$"
+            if ! sed '1s/^>.*/>chrM/' "$REF" > "$TEMP_ALIAS"; then
+              rm -f "$TEMP_ALIAS"
+              log_error "Failed to create chrM-aliased reference: $ALIAS"
+              exit 1
+            fi
+            if ! mv "$TEMP_ALIAS" "$ALIAS"; then
+              rm -f "$TEMP_ALIAS"
+              log_error "Failed to move chrM-aliased reference to final location: $ALIAS"
+              exit 1
+            fi
+            if ! samtools faidx "$ALIAS"; then
+              log_error "Failed to index chrM-aliased reference: $ALIAS"
+              exit 1
+            fi
+            log "Successfully created and indexed chrM-aliased reference"
+          else
+            log "chrM-aliased reference already exists (created by another process)"
+          fi
+        ) 200>"$LOCK_FILE"
+        # Clean up lock file
+        rm -f "$LOCK_FILE"
+      else
+        # Fallback: simple lock file approach (less robust but better than nothing)
+        local timeout=60
+        local waited=0
+        while [[ -f "$LOCK_FILE" ]] && [[ $waited -lt $timeout ]]; do
+          log "Waiting for chrM reference creation lock (${waited}s/${timeout}s)..."
+          sleep 1
+          waited=$((waited + 1))
+        done
+        
+        if [[ $waited -ge $timeout ]]; then
+          log_warn "Lock timeout reached, proceeding anyway (may cause race condition)"
+          rm -f "$LOCK_FILE"
+        fi
+        
+        # Create lock file and proceed
+        echo "$$" > "$LOCK_FILE"
+        
+        # Double-check inside the lock
+        if [[ ! -f "$ALIAS" ]]; then
+          log "Creating chrM-aliased reference (with simple lock protection)"
+          # Create temporary file first, then move atomically
+          local TEMP_ALIAS="${ALIAS}.tmp.$$"
+          if ! sed '1s/^>.*/>chrM/' "$REF" > "$TEMP_ALIAS"; then
+            rm -f "$TEMP_ALIAS" "$LOCK_FILE"
+            log_error "Failed to create chrM-aliased reference: $ALIAS"
+            exit 1
+          fi
+          if ! mv "$TEMP_ALIAS" "$ALIAS"; then
+            rm -f "$TEMP_ALIAS" "$LOCK_FILE"
+            log_error "Failed to move chrM-aliased reference to final location: $ALIAS"
+            exit 1
+          fi
+          if ! samtools faidx "$ALIAS"; then
+            rm -f "$LOCK_FILE"
+            log_error "Failed to index chrM-aliased reference: $ALIAS"
+            exit 1
+          fi
+          log "Successfully created and indexed chrM-aliased reference"
+        else
+          log "chrM-aliased reference already exists (created by another process)"
+        fi
+        
+        # Clean up lock file
+        rm -f "$LOCK_FILE"
+      fi
+    else
+      log "chrM-aliased reference already exists"
     fi
   fi
 }
@@ -295,10 +433,11 @@ if [[ ! -f "$BAM_SORT" ]]; then
   mkdir -p "$SRA_CACHE_DIR" "$FASTQ_DIR"
   
   PREFETCH_VERIFY_OPTS=${PREFETCH_VERIFY_OPTS:-"--verify no"}   # set to "" to use defaults
-  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"20G"}  # Increased from 20G to handle large files
+  PREFETCH_MAX_SIZE=${PREFETCH_MAX_SIZE:-"100G"}  # Increased to 100G to handle very large files (61GB+)
   
   log_timing "Starting prefetch download"
-  prefetch -p -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" 2>&1 | tee -a "$LOG" || true
+  # Use prefetch quiet mode to suppress verbose output
+  prefetch --quiet -O "$SRA_CACHE_DIR" --max-size "$PREFETCH_MAX_SIZE" $PREFETCH_VERIFY_OPTS "$SRR" || true
   log_timing "Completed prefetch download"
 
   log "Converting to FASTQ (fasterq-dump)"
@@ -357,61 +496,181 @@ if [[ ! -f "$BAM_SORT" ]]; then
     log "Reducing threads to $FASTQ_THREADS due to moderate space (${NVME_FREE_GB}GB available)"
   fi
   
-  if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
-    log "Successfully extracted FASTQ using fasterq-dump"
-    
-    # Compress FASTQs immediately to save space (minimap2 can read .gz files)
-    if command -v pigz >/dev/null 2>&1; then
-      log "Compressing FASTQ files with pigz to save space..."
-      if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-        log "Successfully compressed FASTQ files, original .fastq files removed"
+  # Enhanced fasterq-dump with progress monitoring and error handling
+  log "Starting fasterq-dump with enhanced monitoring..."
+  log_debug "Command: fasterq-dump --threads $FASTQ_THREADS --temp $TMPDIR --outdir $FASTQ_DIR --split-files $SRR"
+  
+  # Create a named pipe for monitoring fasterq-dump output
+  fasterq_output="$TMPDIR/fasterq_${SRR}.output"
+  mkfifo "$fasterq_output" 2>/dev/null || handle_critical_error "Failed to create monitoring pipe"
+  
+  # Start fasterq-dump in background with output capture
+  fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_output" 2>&1 &
+  fasterq_pid=$!
+  
+  log "fasterq-dump started (PID: $fasterq_pid)"
+  
+  # Monitor the process and output with CPU-based activity detection
+  fasterq_success=false
+  last_cpu_check=$(date +%s)
+  last_cpu_time=0
+  prev_size=""  # Initialize for temp directory size monitoring
+  cpu_inactive_threshold=3600  # 1 hour of no CPU activity
+  check_interval=60  # Check every minute
+  
+  {
+    while kill -0 "$fasterq_pid" 2>/dev/null; do
+      # Check for recent output (non-blocking)
+      if read -t "$check_interval" line < "$fasterq_output"; then
+        # Filter out verbose progress percentages but keep important messages
+        if echo "$line" | filter_fasterq_spam | grep -q .; then
+          echo "$line" >&2
+          
+          # Look for progress indicators (but not percentage spam)
+          if echo "$line" | grep -q "spots read\|written\|progress\|MB\|GB\|reads processed"; then
+            log_debug "Progress: $line"
+          fi
+        fi
       fi
-    elif command -v gzip >/dev/null 2>&1; then
-      log "Compressing FASTQ files with gzip to save space..."
-      if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-        log "Successfully compressed FASTQ files, original .fastq files removed"
-      fi
-    fi
-    
-    # Ensure any remaining uncompressed FASTQ files are cleaned up
-    rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
-    
-  else
-    log "fasterq-dump failed, trying two-step approach with prefetch..."
-    
-    # Two-step approach: prefetch first, then fasterq-dump
-    if prefetch --verify no --output-directory "$SRA_CACHE_DIR" "$SRR" 2>&1 | tee -a "$LOG"; then
-      log "Prefetch successful, now running fasterq-dump..."
       
-      if fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" 2>&1 | tee -a "$LOG"; then
+      # CPU-based activity monitoring
+      current_time=$(date +%s)
+      if [[ $((current_time - last_cpu_check)) -ge $check_interval ]]; then
+        # Get CPU time for the process (user + system time in seconds)
+        if ps -p "$fasterq_pid" -o pid,cputime,pcpu,rss >/dev/null 2>&1; then
+          cpu_info=$(ps -p "$fasterq_pid" -o pid,cputime,pcpu,rss --no-headers 2>/dev/null)
+          if [[ -n "$cpu_info" ]]; then
+            # Extract CPU time (format: MM:SS or HH:MM:SS)
+            cpu_time_str=$(echo "$cpu_info" | awk '{print $2}')
+            pcpu=$(echo "$cpu_info" | awk '{print $3}' | cut -d. -f1)  # CPU percentage
+            rss_kb=$(echo "$cpu_info" | awk '{print $4}')  # Memory in KB
+            
+            # Convert CPU time to seconds for comparison
+            if [[ "$cpu_time_str" =~ ^([0-9]+):([0-9]+):([0-9]+)$ ]]; then
+              # HH:MM:SS format
+              hours=${BASH_REMATCH[1]#0}; [[ -z "$hours" ]] && hours=0
+              minutes=${BASH_REMATCH[2]#0}; [[ -z "$minutes" ]] && minutes=0
+              seconds=${BASH_REMATCH[3]#0}; [[ -z "$seconds" ]] && seconds=0
+              current_cpu_time=$((hours * 3600 + minutes * 60 + seconds))
+            elif [[ "$cpu_time_str" =~ ^([0-9]+):([0-9]+)$ ]]; then
+              # MM:SS format
+              minutes=${BASH_REMATCH[1]#0}; [[ -z "$minutes" ]] && minutes=0
+              seconds=${BASH_REMATCH[2]#0}; [[ -z "$seconds" ]] && seconds=0
+              current_cpu_time=$((minutes * 60 + seconds))
+            else
+              current_cpu_time=0
+            fi
+            
+            # Check if CPU time has increased (process is active)
+            if [[ $current_cpu_time -gt $last_cpu_time ]] || [[ $pcpu -gt 0 ]]; then
+              log_debug "Process active - CPU time: $cpu_time_str, CPU%: $pcpu%, Memory: ${rss_kb}KB"
+              last_cpu_time=$current_cpu_time
+              last_cpu_check=$current_time
+            else
+              # Check how long since last CPU activity
+              inactive_time=$((current_time - last_cpu_check))
+              log_debug "No CPU activity detected - idle for ${inactive_time}s (CPU: $cpu_time_str, Mem: ${rss_kb}KB)"
+              
+              # Also check temp directory growth as secondary indicator
+              if [[ -d "$TMPDIR" ]]; then
+                current_size=$(du -s "$TMPDIR" 2>/dev/null | cut -f1 || echo "0")
+                if [[ -n "$prev_size" && $current_size -gt $prev_size ]]; then
+                  log_debug "Temp directory growing: ${current_size}KB (was ${prev_size}KB) - process likely active"
+                  last_cpu_check=$current_time  # Reset inactivity timer
+                else
+                  log_debug "Temp directory size: ${current_size}KB (no growth detected)"
+                fi
+                prev_size=$current_size
+              fi
+              
+              # Only terminate if truly hung (no CPU activity AND no disk growth)
+              if [[ $inactive_time -gt $cpu_inactive_threshold ]]; then
+                log_error "fasterq-dump appears truly hung:"
+                log_error "  - No CPU activity for ${inactive_time}s (threshold: ${cpu_inactive_threshold}s)"
+                log_error "  - CPU time stuck at: $cpu_time_str"
+                log_error "  - Memory usage: ${rss_kb}KB"
+                log_error "Terminating hung process..."
+                kill -TERM "$fasterq_pid" 2>/dev/null || true
+                sleep 10
+                kill -KILL "$fasterq_pid" 2>/dev/null || true
+                break
+              fi
+            fi
+          else
+            log_warn "Could not get CPU info for PID $fasterq_pid"
+          fi
+        else
+          log_warn "Process $fasterq_pid no longer exists"
+          break
+        fi
+      fi
+    done
+  } &
+  monitor_pid=$!
+  
+  # Wait for fasterq-dump to complete
+  if wait "$fasterq_pid"; then
+    fasterq_success=true
+    log "Successfully extracted FASTQ using fasterq-dump"
+    log "Skipping compression to reduce CPU load and processing time"
+  else
+    fasterq_exit_code=$?
+    log_error "fasterq-dump failed with exit code: $fasterq_exit_code"
+  fi
+  
+  # Clean up monitoring
+  kill "$monitor_pid" 2>/dev/null || true
+  wait "$monitor_pid" 2>/dev/null || true
+  rm -f "$fasterq_output" 2>/dev/null || true
+  
+  if [[ "$fasterq_success" == "true" ]]; then
+    log "FASTQ extraction completed successfully"
+  else
+    log_warn "fasterq-dump failed, trying two-step approach with prefetch..."
+    
+    # Enhanced two-step approach with better error handling
+    log "Attempting prefetch with enhanced monitoring..."
+    if timeout 3600 prefetch --quiet --verify no --max-size "$PREFETCH_MAX_SIZE" --output-directory "$SRA_CACHE_DIR" "$SRR"; then
+      log "Prefetch successful, now running fasterq-dump with monitoring..."
+      
+      # Use the same enhanced monitoring for the retry
+      fasterq_retry_output="$TMPDIR/fasterq_retry_${SRR}.output"
+      mkfifo "$fasterq_retry_output" 2>/dev/null || handle_critical_error "Failed to create retry monitoring pipe"
+      
+      timeout 7200 fasterq-dump --threads "$FASTQ_THREADS" --temp "$TMPDIR" --outdir "$FASTQ_DIR" --split-files "$SRR" > "$fasterq_retry_output" 2>&1 &
+      retry_pid=$!
+      
+      # Monitor retry attempt
+      retry_success=false
+      while kill -0 "$retry_pid" 2>/dev/null; do
+        if read -t 60 line < "$fasterq_retry_output"; then
+          # Filter out verbose progress percentages but keep important messages
+          if echo "$line" | filter_fasterq_spam | grep -q .; then
+            echo "$line" >&2
+          fi
+        fi
+      done &
+      retry_monitor_pid=$!
+      
+      if wait "$retry_pid"; then
+        retry_success=true
         log "Successfully extracted FASTQ using two-step approach"
         
         # Clean up SRA file immediately after successful extraction
         rm -f "$SRA_CACHE_DIR"/"${SRR}"* 2>/dev/null || true
-        
-        # Compress FASTQs immediately to save space
-        if command -v pigz >/dev/null 2>&1; then
-          log "Compressing FASTQ files with pigz to save space..."
-          if pigz -p "$THREADS" "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-            log "Successfully compressed FASTQ files, original .fastq files removed"
-          fi
-        elif command -v gzip >/dev/null 2>&1; then
-          log "Compressing FASTQ files with gzip to save space..."
-          if gzip "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null; then
-            log "Successfully compressed FASTQ files, original .fastq files removed"
-          fi
-        fi
-        
-        # Ensure any remaining uncompressed FASTQ files are cleaned up
-        rm -f "$FASTQ_DIR"/"${SRR}"*.fastq 2>/dev/null || true
-        
-      else
-        log "ERROR: fasterq-dump failed even with two-step approach for $SRR"
-        exit 1
+        log "Skipping compression to reduce CPU load and processing time"
+      fi
+      
+      # Clean up retry monitoring
+      kill "$retry_monitor_pid" 2>/dev/null || true
+      wait "$retry_monitor_pid" 2>/dev/null || true
+      rm -f "$fasterq_retry_output" 2>/dev/null || true
+      
+      if [[ "$retry_success" != "true" ]]; then
+        handle_critical_error "fasterq-dump failed even with two-step approach for $SRR" 1
       fi
     else
-      log "ERROR: Both prefetch and fasterq-dump failed for $SRR"
-      exit 1
+      handle_critical_error "Both prefetch and fasterq-dump failed for $SRR" 1
     fi
   fi
     
@@ -421,22 +680,22 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log "Cleaning up SRA cache ($(du -sh "$SRA_CACHE_DIR" 2>/dev/null | cut -f1 || echo "unknown"))"
   rm -rf "$SRA_CACHE_DIR"
 
-  # Detect FASTQ files (compressed or uncompressed)
+  # Detect FASTQ files (prioritize uncompressed files)
   R1=""; R2=""; PAIRED=0
   
-  if [[ -f "$FASTQ_DIR/${SRR}_1.fastq.gz" ]]; then
-    R1="$FASTQ_DIR/${SRR}_1.fastq.gz"
-    R2="$FASTQ_DIR/${SRR}_2.fastq.gz"
-    PAIRED=1
-  elif [[ -f "$FASTQ_DIR/${SRR}_1.fastq" ]]; then
+  if [[ -f "$FASTQ_DIR/${SRR}_1.fastq" ]]; then
     R1="$FASTQ_DIR/${SRR}_1.fastq"
     R2="$FASTQ_DIR/${SRR}_2.fastq"
     PAIRED=1
-  elif [[ -f "$FASTQ_DIR/${SRR}.fastq.gz" ]]; then
-    R1="$FASTQ_DIR/${SRR}.fastq.gz"
-    PAIRED=0
+  elif [[ -f "$FASTQ_DIR/${SRR}_1.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}_1.fastq.gz"
+    R2="$FASTQ_DIR/${SRR}_2.fastq.gz"
+    PAIRED=1
   elif [[ -f "$FASTQ_DIR/${SRR}.fastq" ]]; then
     R1="$FASTQ_DIR/${SRR}.fastq"
+    PAIRED=0
+  elif [[ -f "$FASTQ_DIR/${SRR}.fastq.gz" ]]; then
+    R1="$FASTQ_DIR/${SRR}.fastq.gz"
     PAIRED=0
   else
     log "ERROR: No FASTQ files found for $SRR"
@@ -447,17 +706,17 @@ if [[ ! -f "$BAM_SORT" ]]; then
   log_timing "Starting minimap2 alignment"
   
   # Storage optimization: Stream alignment directly without intermediate SAM
-  # minimap2 can read compressed FASTQ files directly
+  # minimap2 can read both compressed and uncompressed FASTQ files directly
   if [[ $PAIRED -eq 1 ]]; then
     # For paired-end: stream both files through minimap2 and directly to samtools sort
     log "Aligning paired-end reads: $(basename "$R1") and $(basename "$R2")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" "$R2" \
-      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 2G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   else
     # For single-end: same streaming approach
     log "Aligning single-end reads: $(basename "$R1")"
     minimap2 -t "$THREADS" -ax sr "$ALIAS_REF" "$R1" \
-      | samtools sort -@ "$THREADS" -m 3G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
+      | samtools sort -@ "$THREADS" -m 2G -T "$TMPDIR/sort_${SRR}" -o "$BAM_SORT"
   fi
   
   # Clean up FASTQ files immediately after alignment (free up NVMe space)
@@ -541,5 +800,5 @@ log "PIPELINE COMPLETED for $SRR"
 log "End time: $END_TIME_READABLE"
 log "Extraction mode: $EXTRACT_MODE"
 log "Output sizes: BAM=$BAM_SIZE, VCF=$VCF_SIZE, Consensus=$CONSENSUS_SIZE"
-printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" | tee -a "$LOG" >&2
+printf "[$(date +'%F %T')] [$SRR] TOTAL PROCESSING TIME: %02d:%02d:%02d\n" "$TOTAL_HOURS" "$TOTAL_MINUTES" "$TOTAL_SECONDS" >&2
 log "=========================================="

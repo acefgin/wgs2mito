@@ -1,48 +1,39 @@
+# Minimal Docker Compose for MT Pipeline
+# Based on validated run_background.sh approach
+#
+# Usage:
+#   docker-compose -f docker-compose.minimal.yml build
+#   docker-compose -f docker-compose.minimal.yml run --rm mito-pipeline accessions.txt
+#   docker-compose -f docker-compose.minimal.yml run --rm mito-pipeline-batch accessions.txt  # High performance
+
 version: '3.8'
 
 services:
+  # Standard processing mode
   mito-pipeline:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: mito-pipeline-aws:latest
-    container_name: mito-pipeline-aws
-    
-    # Environment variables for pipeline configuration
-    environment:
-      # Parallel processing
-      - PARALLEL_JOBS=4
-      - THREADS_PER_JOB=2
-      
-      # SRA configuration (Docker-specific)
-      - SKIP_ALIGNMENT_CHECK=${SKIP_ALIGNMENT_CHECK:-false}
-      
-      # Google Drive configuration
-      - ENABLE_GOOGLE_DRIVE=true
-      - AUTO_UPLOAD_GDRIVE=false
-      - GDRIVE_PARENT_FOLDER=${GDRIVE_PARENT_FOLDER:-}
-      - GDRIVE_SHARED_DRIVE=${GDRIVE_SHARED_DRIVE:-false}
-      
-      # AWS configuration
-      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
-    
-    # Volume mounts
+    image: mito-pipeline:latest
     volumes:
-      # Data directories
-      - ${DATA_DIR:-./data}:/data:ro
-      - ${DATA_DIR:-./data}:/pipeline/data:ro
-      - ${RESULTS_DIR:-./results}:/pipeline/results
-      - ${MOUNT_DATA:-/mnt/data}:/mnt/data
-      
-      # Google Drive configuration
-      - ${CLIENT_SECRET_PATH:-./config/client_secret.json}:/pipeline/config/client_secret.json:ro
-      - ${TOKEN_CACHE_DIR:-./config/tokens}:/pipeline/config/tokens
-    
-    # Interactive mode for OAuth authentication
-    stdin_open: true
-    tty: true
+      # Mount data directory (read-only)
+      - ./data:/pipeline/data:ro
+      # Mount results directory (read-write)  
+      - ./results:/pipeline/results:rw
+      # Optional: Mount custom reference
+      # - /path/to/custom/reference.fasta:/pipeline/reference/reference_mt.fasta:ro
+      # Optional: Mount Google Drive config
+      # - ./gdrive_config:/pipeline/config:ro
+    environment:
+      # Processing configuration
+      - PARALLEL_JOBS=2
+      - THREADS_PER_JOB=4
+      # Optional Google Drive upload
+      - ENABLE_GDRIVE=false
+      - AUTO_UPLOAD=false
+    working_dir: /pipeline
+    entrypoint: ["/pipeline/scripts/container_init.sh"]
+    command: ["/pipeline/scripts/seqGet_minimal.sh", "--help"]
     
     # Resource limits (adjust based on your system)
     deploy:
@@ -51,20 +42,41 @@ services:
           memory: 8G
           cpus: '4.0'
         reservations:
+          memory: 4G
+          cpus: '2.0'
+
+  # High-performance batch processing mode
+  mito-pipeline-batch:
+    extends:
+      service: mito-pipeline
+    environment:
+      - PARALLEL_JOBS=4
+      - THREADS_PER_JOB=8
+      - ENABLE_GDRIVE=false
+      - AUTO_UPLOAD=false
+    deploy:
+      resources:
+        limits:
+          memory: 16G
+          cpus: '8.0'
+        reservations:
+          memory: 8G
+          cpus: '4.0'
+
+  # Conservative mode (for limited resources)
+  mito-pipeline-conservative:
+    extends:
+      service: mito-pipeline
+    environment:
+      - PARALLEL_JOBS=1
+      - THREADS_PER_JOB=2
+      - ENABLE_GDRIVE=false
+      - AUTO_UPLOAD=false
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2.0'
+        reservations:
           memory: 2G
           cpus: '1.0'
-    
-    # Command to run (can be overridden)
-    command: ["/data/accession_lst.txt"]
-
-  # Optional: Monitoring service
-  monitoring:
-    image: mito-pipeline-aws:latest
-    container_name: mito-pipeline-monitor
-    command: ["/pipeline/scripts/monitor_container.sh"]
-    volumes:
-      - ${RESULTS_DIR:-./results}:/pipeline/results:ro
-    ports:
-      - "8080:8080"
-    profiles:
-      - monitoring

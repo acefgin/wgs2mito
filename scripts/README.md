@@ -1,219 +1,146 @@
-# Scripts Directory
+# MT Pipeline Scripts
 
-This directory contains the core pipeline scripts and utilities for processing mitochondrial sequences.
+## 🎯 **Core Pipeline Components**
 
-## 📋 Core Scripts
+Essential scripts for mitochondrial sequence processing from SRA data to consensus sequences.
 
-### **Main Pipeline Scripts**
+## 📋 **Main Scripts**
 
-#### `seqGet.sh` 
-**Purpose**: Complete mitochondrial consensus pipeline with advanced features
-- **Features**: Parallel processing, progress monitoring, error handling
-- **Input**: SRR accession list, reference genome
-- **Output**: BAM files, VCF files, consensus sequences  
-- **Usage**: `./seqGet.sh [srr_list.txt]`
+### **`mt_launcher.sh`**
+Main entry point wrapper with logging and cleanup
+- **Usage**: `./mt_launcher.sh srr_list.txt reference.fasta output_dir`
+- **Features**: Background processing, comprehensive logging, BAM cleanup, Google Drive upload
+- **Calls**: `mt_setup.sh` for environment setup and execution
+- **Best for**: Production runs, automated deployment, complete pipeline execution
 
-#### `../deployment/scripts/seqGet_aws.sh` (AWS-Optimized)
-**Purpose**: Enhanced pipeline with alignment modes and AWS optimization
-- **Features**: Alignment-free + alignment modes, subspecies support, parallel processing
-- **Modes**: Alignment-free (default), streaming alignment, adaptive alignment
-- **Subspecies**: Auto-detection or manual selection (musculus, castaneus, domesticus)
-- **Input**: SRR accession list, reference genome
-- **Output**: BAM files, mitochondrial FASTA sequences
-- **Usage**: `ENABLE_ALIGNMENT_MODE=true ./deployment/scripts/seqGet_aws.sh [accession_list.txt]`
+### **`mt_setup.sh`**
+Environment setup and batch execution
+- **Usage**: Called automatically by `mt_launcher.sh` or used directly
+- **Features**: Micromamba environment setup, AWS disk configuration, system package installation
+- **Calls**: `mt_coordinator.sh` for parallel processing
+- **Best for**: Direct execution when environment setup is needed
 
-#### `rodent_mito_consensus_get.sh`
-**Purpose**: Simple mitochondrial consensus pipeline
-- **Features**: Basic processing, minimal dependencies
-- **Input**: SRR accession list
-- **Output**: Consensus FASTA sequences
-- **Usage**: `./rodent_mito_consensus_get.sh [srr_list.txt]`
+### **`mt_coordinator.sh`**
+Parallel batch processor using GNU parallel
+- **Usage**: Called automatically by wrapper scripts
+- **Features**: Resource optimization, parallel job management, NVMe storage detection
+- **Configuration**: `--threads N --jobs P --resume --dry-run`
 
-### **Data Acquisition Scripts**
+### **`mt_processor.sh`**
+Core single-sample processing pipeline
+- **Usage**: Called automatically by batch processor
+- **Process**: SRA download → alignment → variant calling → consensus generation
+- **Output**: BAM, VCF, consensus FASTA, depth analysis
 
-#### `download_wild_mouse_bams.sh`
-**Purpose**: Download pre-aligned BAM files for wild mouse samples
-- **Features**: Metadata-driven downloads, quality filtering
-- **Input**: Wild mouse genome metadata CSV
-- **Output**: Downloaded BAM files with metadata
-- **Usage**: `./download_wild_mouse_bams.sh [metadata.csv]`
+## 🔧 **Utility Scripts**
 
-#### `fetch_wild_mouse_genomes.py`
-**Purpose**: Fetch metadata for wild mouse genome datasets
-- **Features**: Web scraping, data validation, CSV export
-- **Input**: Search parameters, filters
-- **Output**: Structured metadata CSV file
-- **Usage**: `python fetch_wild_mouse_genomes.py [options]`
+### **`check_alignment_data.sh`**
+Check SRA accessions for alignment data availability
+- **Usage**: `./check_alignment_data.sh SRR123456` or `./check_alignment_data.sh -f accessions.txt`
+- **Output**: CSV report with alignment status
 
-## 🚀 Quick Start
+### **`gdrive_upload.sh`**
+Google Drive upload functionality
+- **Usage**: `./gdrive_upload.sh /path/to/results`
+- **Features**: OAuth authentication, progress tracking, folder organization
 
-### **Process SRA Data**
+## 📄 **Input Files**
+
+### **`srrs.txt`**
+SRA accession list for batch download
+
+
+
+## 🚀 **Usage**
+
+### **Choose Your Script**
+
+| Scenario | Use |
+|----------|-----|
+| **Production runs (recommended)** | `mt_launcher.sh` |
+| **New environment setup** | `mt_setup.sh` |
+| **Container deployment** | `mt_launcher.sh` |
+
+### **Basic Commands**
 ```bash
-# Basic processing
-./seqGet.sh ../data/srr_list.txt
+# Complete pipeline execution (recommended - handles everything)
+./mt_launcher.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
 
-# Simple consensus only
-./rodent_mito_consensus_get.sh ../data/srr_list.txt
+# Direct environment setup and processing (if needed)
+./mt_setup.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+
+# Check alignment data availability
+./check_alignment_data.sh -f srrs.txt -o alignment_report.csv
+
+# Upload results to Google Drive (done automatically by mt_launcher.sh)
+./gdrive_upload.sh /mnt/data/results/
 ```
 
-### **Download Wild Mouse Data**
+## ⚙️ **Configuration**
+
+### **Command Line Options**
 ```bash
-# Fetch metadata first
-python fetch_wild_mouse_genomes.py --output ../data/metadata.csv
-
-# Download BAM files
-./download_wild_mouse_bams.sh ../data/metadata.csv
+# mt_setup.sh / mt_launcher.sh options
+--threads N    # CPU threads per job (default: 4)
+--jobs P       # Parallel jobs (default: 2)
+--resume       # Resume interrupted processing
+--dry-run      # Show commands without execution
+--debug        # Enable debug mode with monitoring
 ```
-
-## 📊 Script Comparison
-
-| Script | Complexity | Speed | Features | Best For |
-|--------|------------|-------|----------|----------|
-| `seqGet.sh` | High | Fast | Full pipeline, monitoring | Production use |
-| `rodent_mito_consensus_get.sh` | Low | Medium | Basic consensus | Quick testing |
-| `download_wild_mouse_bams.sh` | Medium | Variable | Batch downloads | Wild mouse studies |
-| `fetch_wild_mouse_genomes.py` | Medium | Fast | Metadata collection | Data discovery |
-
-## 🔧 Prerequisites
-
-### **System Requirements**
-- **Linux/macOS**: Bash shell environment
-- **Tools**: samtools, bcftools, SRA tools
-- **Network**: Internet access for SRA/web data
-- **Storage**: Sufficient space for downloads
-
-### **Software Dependencies**
-```bash
-# Bioinformatics tools
-samtools --version    # >= 1.15
-bcftools --version    # >= 1.15
-sam-dump --version    # SRA toolkit
-
-# System tools
-curl --version        # For downloads
-parallel --version    # For parallel processing (seqGet.sh)
-python3 --version     # >= 3.7 (for Python scripts)
-```
-
-### **Python Requirements**
-```bash
-# Install Python dependencies
-pip install -r ../tools/requirements.txt
-```
-
-## 📝 Usage Examples
-
-### **Single SRR Processing**
-```bash
-# Create single SRR test
-echo "SRR13735263" > test_single.txt
-./seqGet.sh test_single.txt
-```
-
-### **Batch Processing**
-```bash
-# Process multiple samples
-./seqGet.sh ../data/srr_list.txt
-```
-
-### **Custom Reference**
-```bash
-# Use custom reference genome
-export REF="/path/to/custom_reference.fasta"
-./seqGet.sh ../data/srr_list.txt
-```
-
-### **Wild Mouse Analysis**
-```bash
-# Complete wild mouse workflow
-python fetch_wild_mouse_genomes.py --species "Mus musculus" --output metadata.csv
-./download_wild_mouse_bams.sh metadata.csv
-# Process downloaded data with main pipeline
-```
-
-## 🛠️ Configuration
 
 ### **Environment Variables**
-
-#### For `seqGet.sh`:
 ```bash
-export OUTDIR="custom_results"     # Output directory
-export REF="custom_ref.fasta"      # Reference genome
-export THREADS=8                   # Number of threads
-export USE_COLORS=false           # Disable colored output
+DEBUG=1                # Enable resource monitoring
+ENABLE_GDRIVE=true     # Enable Google Drive upload
+AUTO_UPLOAD=true       # Auto-upload without prompting
 ```
 
-#### For download scripts:
-```bash
-export DOWNLOAD_DIR="/data/downloads"  # Download location
-export MAX_PARALLEL=4                  # Parallel downloads
-export RETRY_COUNT=3                   # Download retries
+## 🔄 **Pipeline Flow**
+
+```
+Input: SRA accession list
+    ↓
+mt_launcher.sh (wrapper + logging + cleanup)
+    ↓
+mt_setup.sh (environment setup)
+    ↓
+Environment setup (micromamba, system packages, AWS disk)
+    ↓
+Tool verification (sra-tools, minimap2, samtools, bcftools)
+    ↓
+mt_coordinator.sh (parallel processing)
+    ↓
+mt_processor.sh (per sample: download → align → consensus)
+    ↓
+Output: FASTA, VCF, logs, depth analysis
+    ↓
+gdrive_upload.sh (optional cloud backup)
 ```
 
-## 📋 Output Structure
-
-### **seqGet.sh outputs:**
+## 📂 **Output Structure**
 ```
-mito_results/
-├── bam/           # Sorted BAM files
-├── vcf/           # Variant call files
-├── consensus/     # Consensus sequences
-└── logs/          # Processing logs
-```
-
-### **Wild mouse downloads:**
-```
-downloads/
-├── bam_files/     # Downloaded BAM files
-├── metadata/      # Sample metadata
-└── logs/          # Download logs
+results/
+├── consensus/              # Final consensus FASTA files
+├── vcf/                    # Variant calling files
+├── logs/                   # Processing logs per sample
+├── *.depth.tsv            # Coverage depth analysis
+└── run_summary.tsv        # Batch processing summary
 ```
 
-## 🔍 Troubleshooting
+## 📋 **Requirements**
 
-### **Common Issues**
+### **Dependencies**
+- **sra-tools**: SRA data download and extraction
+- **minimap2**: Fast sequence alignment
+- **samtools**: BAM file manipulation
+- **bcftools**: Variant calling and consensus generation
+- **parallel**: GNU parallel for batch processing
 
-#### Script won't execute:
-```bash
-chmod +x *.sh  # Make scripts executable
-```
+### **Storage Recommendations**
+- **Reference**: `../reference/reference_mt.fasta`
+- **Output**: `/mnt/data/results/` (NVMe storage recommended)
+- **Temp**: `/mnt/data/` for optimal I/O performance
 
-#### Missing dependencies:
-```bash
-# Check tool availability
-which samtools bcftools sam-dump
-# Install missing tools (see ../docs/QUICK_SETUP.md)
-```
+---
 
-#### Download failures:
-```bash
-# Check network connectivity
-curl -I https://www.ebi.ac.uk/ena/
-# Increase retry count
-export RETRY_COUNT=5
-```
-
-#### Memory issues:
-```bash
-# Reduce parallel processing
-export THREADS=2
-# Process smaller batches
-split -l 10 large_srr_list.txt batch_
-```
-
-## 📚 Additional Resources
-
-- **Main Documentation**: [`../README.md`](../README.md)
-- **Quick Setup**: [`../docs/QUICK_SETUP.md`](../docs/QUICK_SETUP.md)
-- **AWS Deployment**: [`../deployment/docs/AWS_DEPLOYMENT_GUIDE.md`](../deployment/docs/AWS_DEPLOYMENT_GUIDE.md)
-- **Docker Deployment**: [`../deployment/docs/DOCKER_DEPLOYMENT_GUIDE.md`](../deployment/docs/DOCKER_DEPLOYMENT_GUIDE.md)
-
-## 🤝 Contributing
-
-When adding new scripts to this directory:
-
-1. **Follow naming conventions**: Use descriptive names with appropriate extensions
-2. **Add documentation**: Include usage comments and help functions
-3. **Handle errors**: Implement proper error checking and cleanup
-4. **Make executable**: `chmod +x new_script.sh`
-5. **Update this README**: Document new scripts and their purpose
+**Essential scripts for reliable mitochondrial sequence processing from SRA data to consensus sequences.**
