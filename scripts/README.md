@@ -1,146 +1,209 @@
-# MT Pipeline Scripts
+# SRA BioProject Fetcher
 
-## 🎯 **Core Pipeline Components**
+A generic Python script to fetch SRA run accessions from any NCBI BioProject and filter them by target strains.
 
-Essential scripts for mitochondrial sequence processing from SRA data to consensus sequences.
+## Quick Start
 
-## 📋 **Main Scripts**
-
-### **`mt_launcher.sh`**
-Main entry point wrapper with logging and cleanup
-- **Usage**: `./mt_launcher.sh srr_list.txt reference.fasta output_dir`
-- **Features**: Background processing, comprehensive logging, BAM cleanup, Google Drive upload
-- **Calls**: `mt_setup.sh` for environment setup and execution
-- **Best for**: Production runs, automated deployment, complete pipeline execution
-
-### **`mt_setup.sh`**
-Environment setup and batch execution
-- **Usage**: Called automatically by `mt_launcher.sh` or used directly
-- **Features**: Micromamba environment setup, AWS disk configuration, system package installation
-- **Calls**: `mt_coordinator.sh` for parallel processing
-- **Best for**: Direct execution when environment setup is needed
-
-### **`mt_coordinator.sh`**
-Parallel batch processor using GNU parallel
-- **Usage**: Called automatically by wrapper scripts
-- **Features**: Resource optimization, parallel job management, NVMe storage detection
-- **Configuration**: `--threads N --jobs P --resume --dry-run`
-
-### **`mt_processor.sh`**
-Core single-sample processing pipeline
-- **Usage**: Called automatically by batch processor
-- **Process**: SRA download → alignment → variant calling → consensus generation
-- **Output**: BAM, VCF, consensus FASTA, depth analysis
-
-## 🔧 **Utility Scripts**
-
-### **`check_alignment_data.sh`**
-Check SRA accessions for alignment data availability
-- **Usage**: `./check_alignment_data.sh SRR123456` or `./check_alignment_data.sh -f accessions.txt`
-- **Output**: CSV report with alignment status
-
-### **`gdrive_upload.sh`**
-Google Drive upload functionality
-- **Usage**: `./gdrive_upload.sh /path/to/results`
-- **Features**: OAuth authentication, progress tracking, folder organization
-
-## 📄 **Input Files**
-
-### **`srrs.txt`**
-SRA accession list for batch download
-
-
-
-## 🚀 **Usage**
-
-### **Choose Your Script**
-
-| Scenario | Use |
-|----------|-----|
-| **Production runs (recommended)** | `mt_launcher.sh` |
-| **New environment setup** | `mt_setup.sh` |
-| **Container deployment** | `mt_launcher.sh` |
-
-### **Basic Commands**
 ```bash
-# Complete pipeline execution (recommended - handles everything)
-./mt_launcher.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+# Basic usage with strain list
+python fetch_bioproject_sra.py --bioproject PRJNA344413 --strains FRA18,GBR11,KHM07
 
-# Direct environment setup and processing (if needed)
-./mt_setup.sh srrs.txt ../reference/reference_mt.fasta /mnt/data/results/
+# Use configuration file (recommended)
+python fetch_bioproject_sra.py --config example_config.yaml
 
-# Check alignment data availability
-./check_alignment_data.sh -f srrs.txt -o alignment_report.csv
-
-# Upload results to Google Drive (done automatically by mt_launcher.sh)
-./gdrive_upload.sh /mnt/data/results/
+# Load strains from file
+python fetch_bioproject_sra.py --bioproject PRJNA344413 --strains-file strains.txt
 ```
 
-## ⚙️ **Configuration**
+## Files
 
-### **Command Line Options**
+- **`fetch_bioproject_sra.py`** - Main generic script
+- **`example_config.yaml`** - Example configuration file for PRJNA344413
+- **`strains.txt`** - Example strains file
+- **`srrs.txt`** - Your main SRA accessions file (updated with wild type data)
+
+## Usage Options
+
+### 1. Command Line Arguments
+
 ```bash
-# mt_setup.sh / mt_launcher.sh options
---threads N    # CPU threads per job (default: 4)
---jobs P       # Parallel jobs (default: 2)
---resume       # Resume interrupted processing
---dry-run      # Show commands without execution
---debug        # Enable debug mode with monitoring
+python fetch_bioproject_sra.py \
+    --bioproject PRJNA344413 \
+    --strains FRA18,GBR11,KHM07,NLD21 \
+    --output results.txt \
+    --detailed \
+    --max-per-strain 3
 ```
 
-### **Environment Variables**
+### 2. Configuration File (Recommended)
+
+Create a YAML configuration file:
+
+```yaml
+bioproject: PRJNA344413
+strains:
+  - FRA18
+  - GBR11
+  - KHM07
+strain_locations:
+  FRA18: "LePuy, France"
+  GBR11: "Liverpool, England"
+max_per_strain: 5
+detailed: true
+output: "results.txt"
+```
+
+Then run:
 ```bash
-DEBUG=1                # Enable resource monitoring
-ENABLE_GDRIVE=true     # Enable Google Drive upload
-AUTO_UPLOAD=true       # Auto-upload without prompting
+python fetch_bioproject_sra.py --config your_config.yaml
 ```
 
-## 🔄 **Pipeline Flow**
+### 3. Strains File
+
+Create a text file with strain names (one per line):
 
 ```
-Input: SRA accession list
-    ↓
-mt_launcher.sh (wrapper + logging + cleanup)
-    ↓
-mt_setup.sh (environment setup)
-    ↓
-Environment setup (micromamba, system packages, AWS disk)
-    ↓
-Tool verification (sra-tools, minimap2, samtools, bcftools)
-    ↓
-mt_coordinator.sh (parallel processing)
-    ↓
-mt_processor.sh (per sample: download → align → consensus)
-    ↓
-Output: FASTA, VCF, logs, depth analysis
-    ↓
-gdrive_upload.sh (optional cloud backup)
+# strains.txt
+FRA18
+GBR11
+KHM07
+# Comments start with #
 ```
 
-## 📂 **Output Structure**
-```
-results/
-├── consensus/              # Final consensus FASTA files
-├── vcf/                    # Variant calling files
-├── logs/                   # Processing logs per sample
-├── *.depth.tsv            # Coverage depth analysis
-└── run_summary.tsv        # Batch processing summary
+Then run:
+```bash
+python fetch_bioproject_sra.py --bioproject PRJNA344413 --strains-file strains.txt
 ```
 
-## 📋 **Requirements**
+## Configuration Options
 
-### **Dependencies**
-- **sra-tools**: SRA data download and extraction
-- **minimap2**: Fast sequence alignment
-- **samtools**: BAM file manipulation
-- **bcftools**: Variant calling and consensus generation
-- **parallel**: GNU parallel for batch processing
+| Option | Type | Description |
+|--------|------|-------------|
+| `bioproject` | string | BioProject accession (e.g., PRJNA344413) |
+| `strains` | list | List of strain names to search for |
+| `strain_locations` | dict | Optional geographic locations for strains |
+| `strain_patterns` | dict | Optional custom regex patterns for strain matching |
+| `output` | string | Output file name (default: sra_accessions.txt) |
+| `max_per_strain` | int | Maximum accessions per strain |
+| `detailed` | bool | Include detailed information in output |
+| `max_retries` | int | Maximum API retry attempts (default: 3) |
+| `delay` | float | Delay between API calls in seconds (default: 1) |
 
-### **Storage Recommendations**
-- **Reference**: `../reference/reference_mt.fasta`
-- **Output**: `/mnt/data/results/` (NVMe storage recommended)
-- **Temp**: `/mnt/data/` for optimal I/O performance
+## Advanced Features
 
----
+### Custom Strain Patterns
 
-**Essential scripts for reliable mitochondrial sequence processing from SRA data to consensus sequences.**
+For complex strain naming, you can define custom regex patterns:
+
+```yaml
+strain_patterns:
+  FRA18: "FRA.?18|France.?18"
+  ALK20: "A[EL]K.?20|Aleutian.?20"
+```
+
+### Output Formats
+
+The script supports two output formats:
+
+**Basic format:**
+```
+# FRA18 (2 accessions) - LePuy, France
+SRR6200087    # WGS of Rattus norvegicus: FRA18
+SRR4293914    # ddRAD-Seq of Rattus norvegicus: FRA18
+```
+
+**Detailed format** (with `--detailed` or `detailed: true`):
+```
+# FRA18 (2 accessions) - LePuy, France
+SRR6200087    # WGS - WGS of Rattus norvegicus: FRA18
+SRR4293914    # OTHER - ddRAD-Seq of Rattus norvegicus: FRA18
+```
+
+## Example Use Cases
+
+### 1. Rattus norvegicus Wild Types (PRJNA344413)
+
+```bash
+python fetch_bioproject_sra.py --config example_config.yaml
+```
+
+### 2. Custom BioProject
+
+```bash
+python fetch_bioproject_sra.py \
+    --bioproject PRJNA123456 \
+    --strains strain1,strain2,strain3 \
+    --output custom_results.txt \
+    --detailed
+```
+
+### 3. Large Strain List
+
+```bash
+# Create strains.txt with 50+ strains
+python fetch_bioproject_sra.py \
+    --bioproject PRJNA123456 \
+    --strains-file large_strains_list.txt \
+    --max-per-strain 2
+```
+
+## Dependencies
+
+The script requires:
+- Python 3.6+
+- `requests` library
+- `pyyaml` library (for YAML config files)
+
+Install dependencies:
+```bash
+pip install requests pyyaml
+```
+
+## Error Handling
+
+The script includes robust error handling:
+- Automatic retries for API failures
+- Graceful handling of missing strains
+- Clear error messages for configuration issues
+- Network timeout protection
+
+## Output Summary
+
+The script provides a comprehensive summary:
+
+```
+Results written to: results.txt
+Total accessions found: 17
+
+Summary by strain:
+  FRA18: 2 accessions ✓
+  GBR11: 2 accessions ✓
+  KHM07: 0 accessions ✗
+
+Data types found:
+  WGS: 10 accessions
+  OTHER: 7 accessions
+```
+
+## Tips
+
+1. **Use configuration files** for complex setups with many strains
+2. **Set appropriate delays** (`--delay`) to be respectful to NCBI servers
+3. **Use `--max-per-strain`** to limit results for large datasets
+4. **Include strain locations** in config for better organization
+5. **Test with a small subset** of strains first for new BioProjects
+
+## Troubleshooting
+
+### Common Issues
+
+1. **No results found**: Check if the BioProject ID is correct
+2. **Strain not found**: Verify strain names match exactly (case-sensitive)
+3. **API timeouts**: Increase `--delay` or `--max-retries`
+4. **YAML errors**: Check indentation in configuration files
+
+### Getting Help
+
+```bash
+python fetch_bioproject_sra.py --help
+```

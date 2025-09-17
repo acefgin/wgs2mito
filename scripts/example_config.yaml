@@ -1,0 +1,44 @@
+# Example configuration for fetch_bioproject_sra.py
+# BioProject PRJNA344413 - Rattus norvegicus wild type strains
+
+bioproject: PRJNA344413
+
+# Target strains to search for
+strains:
+  - FRA18
+  - GBR11
+  - KHM07
+  - NLD21
+  - PHL09
+  - SWE35
+  - Rn246
+  - Rn255
+  - ALK20  # Note: ALK20 not AEK20 based on actual data
+  - CAL79
+
+# Optional: Geographic locations for strains
+strain_locations:
+  FRA18: "LePuy, France"
+  GBR11: "Liverpool, England"
+  KHM07: "Silhanouk, Cambodia"
+  NLD21: "Doetinchem, Netherlands"
+  PHL09: "Tarlac, Philippines"
+  SWE35: "Skelleftea, Sweden"
+  Rn246: "New York City, USA"
+  Rn255: "New York City, USA"
+  ALK20: "Great Sitkin Island, USA"
+  CAL79: "San Diego, USA"
+
+# Optional: Custom regex patterns for strain matching
+# strain_patterns:
+#   FRA18: "FRA.?18|France.?18"
+#   ALK20: "A[EL]K.?20|Aleutian.?20"
+
+# Output settings
+output: "wild_type_accessions.txt"
+max_per_strain: 5
+detailed: true
+
+# API settings
+max_retries: 3
+delay: 1
