@@ -78,38 +78,48 @@
 # Total: 17 accessions across 10 wild type strains
 
 # FRA18 - LePuy, France (2 accessions)
-SRR6200087    # WGS of Rattus norvegicus: FRA18
-SRR4293914    # ddRAD-Seq of Rattus norvegicus: FRA18
+# SRR6200087    # WGS of Rattus norvegicus: FRA18
+# SRR4293914    # ddRAD-Seq of Rattus norvegicus: FRA18
 
-# GBR11 - Liverpool, England (2 accessions) 
-SRR6200091    # WGS of Rattus norvegicus: GBR11
-SRR4293895    # ddRAD-Seq of Rattus norvegicus: GBR11
+# # GBR11 - Liverpool, England (2 accessions) 
+# SRR6200091    # WGS of Rattus norvegicus: GBR11
+# SRR4293895    # ddRAD-Seq of Rattus norvegicus: GBR11
 
-# KHM07 - Silhanouk, Cambodia (2 accessions)
-SRR6200085    # WGS of Rattus norvegicus: KHM07
-SRR4293846    # ddRAD-Seq of Rattus norvegicus: KHM07
+# # KHM07 - Silhanouk, Cambodia (2 accessions)
+# SRR6200085    # WGS of Rattus norvegicus: KHM07
+# SRR4293846    # ddRAD-Seq of Rattus norvegicus: KHM07
 
-# NLD21 - Doetinchem, Netherlands (2 accessions)
-SRR6200086    # WGS of Rattus norvegicus: NLD21
-SRR4293989    # ddRAD-Seq of Rattus norvegicus: NLD21
+# # NLD21 - Doetinchem, Netherlands (2 accessions)
+# SRR6200086    # WGS of Rattus norvegicus: NLD21
+# SRR4293989    # ddRAD-Seq of Rattus norvegicus: NLD21
 
-# PHL09 - Tarlac, Philippines (1 accession)
-SRR6202528    # WGS of Rattus norvegicus: PHL09
+# # PHL09 - Tarlac, Philippines (1 accession)
+# SRR6202528    # WGS of Rattus norvegicus: PHL09
 
-# SWE35 - Skelleftea, Sweden (2 accessions)
-SRR6200088    # WGS of Rattus norvegicus: SWE35
-SRR4294032    # ddRAD-Seq of Rattus norvegicus: SWE35
+# # SWE35 - Skelleftea, Sweden (2 accessions)
+# SRR6200088    # WGS of Rattus norvegicus: SWE35
+# SRR4294032    # ddRAD-Seq of Rattus norvegicus: SWE35
 
-# Rn246 - New York City, USA (1 accession)
-SRR6202527    # WGS of Rattus norvegicus: Rn246
+# # Rn246 - New York City, USA (1 accession)
+# SRR6202527    # WGS of Rattus norvegicus: Rn246
 
-# Rn255 - New York City, USA (1 accession)
-SRR6202530    # WGS of Rattus norvegicus: Rn255
+# # Rn255 - New York City, USA (1 accession)
+# SRR6202530    # WGS of Rattus norvegicus: Rn255
 
-# ALK20 - Great Sitkin Island, USA (2 accessions)
-SRR6200089    # WGS of Rattus norvegicus: ALK20
-SRR4294123    # ddRAD-Seq of Rattus norvegicus: ALK20
+# # ALK20 - Great Sitkin Island, USA (2 accessions)
+# SRR6200089    # WGS of Rattus norvegicus: ALK20
+# SRR4294123    # ddRAD-Seq of Rattus norvegicus: ALK20
 
-# CAL79 - San Diego, USA (2 accessions)
-SRR6200090    # WGS of Rattus norvegicus: CAL79
-SRR4294129    # ddRAD-Seq of Rattus norvegicus: CAL79
+# # CAL79 - San Diego, USA (2 accessions)
+# SRR6200090    # WGS of Rattus norvegicus: CAL79
+# SRR4294129    # ddRAD-Seq of Rattus norvegicus: CAL79
+
+
+# From PRJEB2992
+ERR316495
+ERR316498
+ERR316501
+ERR316497
+ERR316500
+ERR316496
+ERR316499
